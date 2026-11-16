@@ -4,7 +4,7 @@ import {
   Calendar, Clock, UserCheck, AlertTriangle, Search, Filter, Plus, 
   DollarSign, CheckCircle2, User, Stethoscope, ChevronRight, X, ShieldCheck,
   Edit3, Sparkles, Heart, Info, List, CalendarRange, Check, Phone, ArrowRight,
-  ThumbsUp, Smile, PartyPopper, CheckCheck, Eye, EyeOff, Award
+  ThumbsUp, Smile, PartyPopper, CheckCheck, Eye, EyeOff, Award, Lock
 } from 'lucide-react';
 import { CircumcisionBooking } from '../../types';
 import { getPatientAgeDisplay } from '../../utils/ageHelper';
@@ -60,6 +60,10 @@ export const CircumcisionBookingView: React.FC = () => {
   });
 
   const handleOpenEditModal = (bk: CircumcisionBooking) => {
+    if (isBookingLocked(bk)) {
+      showToast('Data terkunci: Tindakan sudah selesai & pembayaran sudah lunas. Metode dan jadwal tidak dapat diubah.', 'error');
+      return;
+    }
     setEditingBooking(bk);
     setEditFormData({
       methodType: bk.methodType || bk.packageName || 'Glans Pro Bipolar Pen Sealer',
@@ -78,6 +82,11 @@ export const CircumcisionBookingView: React.FC = () => {
   const handleSaveEditBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBooking) return;
+    if (isBookingLocked(editingBooking)) {
+      showToast('Data terkunci: Tindakan sudah selesai & pembayaran sudah lunas.', 'error');
+      setEditingBooking(null);
+      return;
+    }
 
     const matchedEmp = employees.find(emp => emp.id === Number(editFormData.closingStaffId));
     const payload = {
@@ -172,6 +181,10 @@ export const CircumcisionBookingView: React.FC = () => {
   // True jika pasien telah menyelesaikan tindakan khitan dan pembayaran lunas
   const isBookingFinished = (bk: CircumcisionBooking) => {
     if (bk.status === 'COMPLETED' && bk.remainingAmount === 0) return true;
+    return isProcedureDone(bk) && isFullyPaid(bk);
+  };
+
+  const isBookingLocked = (bk: CircumcisionBooking) => {
     return isProcedureDone(bk) && isFullyPaid(bk);
   };
 
@@ -778,14 +791,24 @@ export const CircumcisionBookingView: React.FC = () => {
                                   <span>Informed Consent</span>
                                 </button>
 
-                                <button
-                                  onClick={() => handleOpenEditModal(bk)}
-                                  className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 border border-slate-200"
-                                  title="Ubah Metode Khitan, Bius, atau Jam"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5 text-slate-500" />
-                                  <span>Edit Metode</span>
-                                </button>
+                                {isBookingLocked(bk) ? (
+                                  <span
+                                    className="px-3 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border border-slate-200 cursor-not-allowed whitespace-nowrap shrink-0"
+                                    title="Metode & jadwal terkunci permanen karena tindakan telah selesai dan pembayaran lunas"
+                                  >
+                                    <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                                    <span>Metode Terkunci</span>
+                                  </span>
+                                ) : (
+                                  <button
+                                    onClick={() => handleOpenEditModal(bk)}
+                                    className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 border border-slate-200 whitespace-nowrap shrink-0"
+                                    title="Ubah Metode Khitan, Bius, atau Jam"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5 text-slate-500" />
+                                    <span>Edit Metode</span>
+                                  </button>
+                                )}
 
                                 {isFinished ? (
                                   <span className="px-3 py-1.5 bg-emerald-100 text-emerald-900 border border-emerald-200 rounded-xl text-xs font-black uppercase tracking-wider inline-flex items-center gap-1.5">
@@ -1043,14 +1066,24 @@ export const CircumcisionBookingView: React.FC = () => {
                               <PrintDocumentIcon size={14} />
                               <span>Informed Consent</span>
                             </button>
-                            <button
-                              onClick={() => handleOpenEditModal(bk)}
-                              className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1"
-                              title="Edit Metode Khitan & Jenis Bius Pasien"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>Edit Metode</span>
-                            </button>
+                            {isBookingLocked(bk) ? (
+                              <span
+                                className="px-2.5 py-1.5 bg-slate-100 text-slate-600 rounded-lg text-xs font-black uppercase tracking-wider inline-flex items-center gap-1 border border-slate-200 cursor-not-allowed whitespace-nowrap shrink-0"
+                                title="Metode & jadwal terkunci permanen karena tindakan telah selesai dan pembayaran lunas"
+                              >
+                                <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>Terkunci</span>
+                              </span>
+                            ) : (
+                              <button
+                                onClick={() => handleOpenEditModal(bk)}
+                                className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                title="Edit Metode Khitan & Jenis Bius Pasien"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Edit Metode</span>
+                              </button>
+                            )}
                             {isFinished ? (
                               <span className="px-3 py-1.5 bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-lg text-xs font-black uppercase tracking-wider inline-flex items-center gap-1 shadow-2xs">
                                 <ThumbsUp className="w-3.5 h-3.5 text-emerald-600 fill-emerald-600" />

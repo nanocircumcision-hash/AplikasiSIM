@@ -3758,21 +3758,47 @@ app.get('/api/bookings/:id/items', async (req, res) => {
   }
 });
 
+async function getBookingLockStatus(bookingId: number) {
+  const bkList = await db.select().from(bookings).where(eq(bookings.id, bookingId));
+  const booking = bkList[0] || null;
+  const procList = await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, bookingId));
+  const invList = await db.select().from(invoices).where(eq(invoices.bookingId, bookingId));
+
+  const isProcedureCompleted = Boolean(
+    booking?.status === 'COMPLETED' || procList.some((p) => p.status === 'COMPLETED')
+  );
+  const activeInvs = invList.filter((i) => i.status !== 'CANCELLED' && i.status !== 'VOID');
+  const isInvoicePaid = activeInvs.some(
+    (i) => i.status === 'PAID' || (i.totalAmount > 0 && i.remainingAmount === 0)
+  );
+  const isFinalizedLocked = isProcedureCompleted && isInvoicePaid;
+
+  return {
+    booking,
+    procedure: procList[0] || null,
+    invoice: activeInvs[0] || invList[0] || null,
+    isProcedureCompleted,
+    isInvoicePaid,
+    isFinalizedLocked,
+  };
+}
+
 // Update Package Selection in Ruang Tindakan (Celana Sunat sizes & Obat 3 macam: Anti Nyeri, Anti Bengkak, Antibiotik)
 app.post('/api/bookings/:id/package-selection', requireAuth, async (req: AuthRequest, res) => {
   try {
     const bookingId = Number(req.params.id);
     const { celanaProductIds, obatProductId, obatProductIds, obatSelection } = req.body;
 
-    const bkList = await db.select().from(bookings).where(eq(bookings.id, bookingId));
-    if (bkList.length === 0) return res.status(404).json({ error: 'Booking tidak ditemukan' });
-    const booking = bkList[0];
-
-    const procList = await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, bookingId));
-    const procedureId = procList[0]?.id || null;
-
-    const invList = await db.select().from(invoices).where(eq(invoices.bookingId, bookingId));
-    const invoiceId = invList[0]?.id || null;
+    const lockStatus = await getBookingLockStatus(bookingId);
+    if (!lockStatus.booking) return res.status(404).json({ error: 'Booking tidak ditemukan' });
+    if (lockStatus.isFinalizedLocked) {
+      return res.status(403).json({
+        error: 'Data Terkunci: Tindakan khitan sudah SELESAI dan pembayaran telah LUNAS. Pilihan paket/celana/obat tidak dapat diubah.',
+      });
+    }
+    const booking = lockStatus.booking;
+    const procedureId = lockStatus.procedure?.id || null;
+    const invoiceId = lockStatus.invoice?.id || null;
 
     const existing = await db.select().from(transactionItems).where(eq(transactionItems.bookingId, bookingId));
 
@@ -3990,20 +4016,23 @@ app.post('/api/bookings/:id/items', requireAuth, async (req: AuthRequest, res) =
     const bookingId = Number(req.params.id);
     const { productId, quantity, itemType, sellPriceSnapshot, discountAmount, notes } = req.body;
 
-    const bkList = await db.select().from(bookings).where(eq(bookings.id, bookingId));
-    if (bkList.length === 0) return res.status(404).json({ error: 'Booking tidak ditemukan' });
-    const booking = bkList[0];
+    const lockStatus = await getBookingLockStatus(bookingId);
+    if (!lockStatus.booking) return res.status(404).json({ error: 'Booking tidak ditemukan' });
+    if (lockStatus.isFinalizedLocked) {
+      return res.status(403).json({
+        error: 'Data Terkunci: Tindakan pasien sudah SELESAI dan invoice telah LUNAS. Item atau tagihan tambahan tidak dapat diubah.',
+      });
+    }
+    const booking = lockStatus.booking;
 
     const prodList = await db.select().from(products).where(eq(products.id, Number(productId)));
     if (prodList.length === 0) return res.status(404).json({ error: 'Produk tidak ditemukan' });
     const product = prodList[0];
 
     // Find procedure & invoice if exist
-    const procList = await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, bookingId));
-    const procedureId = procList[0]?.id || null;
-
-    const invList = await db.select().from(invoices).where(eq(invoices.bookingId, bookingId));
-    const invoiceId = invList[0]?.id || null;
+    const procedureId = lockStatus.procedure?.id || null;
+    const invList = lockStatus.invoice ? [lockStatus.invoice] : [];
+    const invoiceId = lockStatus.invoice?.id || null;
 
     const qty = Number(quantity || 1);
     const isAddon = itemType !== 'INCLUDED';
@@ -4076,6 +4105,13 @@ app.delete('/api/bookings/:id/items/:itemId', requireAuth, async (req: AuthReque
 
     const item = await db.select().from(transactionItems).where(eq(transactionItems.id, itemId));
     if (item.length === 0) return res.status(404).json({ error: 'Item transaksi tidak ditemukan' });
+
+    const lockStatus = await getBookingLockStatus(Number(item[0].bookingId || bookingId));
+    if (lockStatus.isFinalizedLocked) {
+      return res.status(403).json({
+        error: 'Data Terkunci: Tindakan pasien sudah SELESAI dan invoice telah LUNAS. Item transaksi tidak dapat dihapus.',
+      });
+    }
 
     // If stock already deducted, return stock
     if (item[0].isStockDeducted) {
@@ -6341,6 +6377,54 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
     if (existing.length === 0) return res.status(404).json({ error: 'Pasien tidak ditemukan' });
     const current = existing[0];
 
+    const linkedBookings = await db.select().from(bookings).where(eq(bookings.patientId, patientId)).orderBy(desc(bookings.id));
+    let patientLockStatus: Awaited<ReturnType<typeof getBookingLockStatus>> | null = null;
+    if (linkedBookings.length > 0) {
+      const targetBooking = linkedBookings.find(b => b.status !== 'CANCELLED') || linkedBookings[0];
+      patientLockStatus = await getBookingLockStatus(targetBooking.id);
+
+      if (patientLockStatus.isFinalizedLocked) {
+        const incomingCatId = patientCategoryId
+          ? Number(patientCategoryId)
+          : (packageCategory || plannedPackageCategory)
+            ? (String(packageCategory || plannedPackageCategory).toUpperCase().includes('VIP') ? 2 : 1)
+            : targetBooking.patientCategoryId;
+        const incomingPkgId = (packageId || plannedPackageId) ? Number(packageId || plannedPackageId) : targetBooking.packageId;
+        const incomingMethod = (methodType !== undefined || plannedMethodType !== undefined)
+          ? String(methodType || plannedMethodType || '').trim()
+          : (targetBooking.methodType || '');
+        const incomingAnesthesia = (plannedAnesthesiaType !== undefined || anesthesiaType !== undefined)
+          ? String(plannedAnesthesiaType ?? anesthesiaType ?? '').trim()
+          : (targetBooking.anesthesiaType || '');
+        const incomingDocId = (doctorId || plannedDoctorId) ? Number(doctorId || plannedDoctorId) : targetBooking.doctorId;
+        const incomingDate = (plannedProcedureDate || bookingDate) ? String(plannedProcedureDate || bookingDate) : targetBooking.bookingDate;
+        const incomingTime = (plannedProcedureTime || bookingTime) ? String(plannedProcedureTime || bookingTime) : targetBooking.bookingTime;
+        const incomingPrice = (packagePrice !== undefined || plannedPackagePrice !== undefined || packagePriceSnapshot !== undefined)
+          ? Number(packagePrice ?? plannedPackagePrice ?? packagePriceSnapshot)
+          : targetBooking.packagePriceSnapshot;
+        const incomingDiscount = discountAmount !== undefined ? Math.max(0, Number(discountAmount)) : targetBooking.discountAmount;
+        const incomingDp = dpAmount !== undefined ? Math.max(0, Number(dpAmount)) : targetBooking.dpAmount;
+
+        const hasLockedMutation =
+          incomingCatId !== targetBooking.patientCategoryId ||
+          incomingPkgId !== targetBooking.packageId ||
+          incomingMethod !== (targetBooking.methodType || '') ||
+          incomingAnesthesia !== (targetBooking.anesthesiaType || '') ||
+          incomingDocId !== targetBooking.doctorId ||
+          incomingDate !== targetBooking.bookingDate ||
+          incomingTime !== targetBooking.bookingTime ||
+          incomingPrice !== targetBooking.packagePriceSnapshot ||
+          incomingDiscount !== targetBooking.discountAmount ||
+          incomingDp !== targetBooking.dpAmount;
+
+        if (hasLockedMutation) {
+          return res.status(403).json({
+            error: 'Data Terkunci: Tindakan pasien telah SELESAI dan pembayaran telah LUNAS. Metode khitan, paket, tarif, diskon, dan pembayaran tidak dapat diubah (hanya biodata pasien yang dapat diperbarui).',
+          });
+        }
+      }
+    }
+
     let ageYears = current.ageYears;
     let ageMonths = current.ageMonths;
     if (birthDate) {
@@ -6387,10 +6471,13 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     // 3. Cascade Update to Linked Bookings, Procedures, Invoices, Queues
-    const linkedBookings = await db.select().from(bookings).where(eq(bookings.patientId, patientId)).orderBy(desc(bookings.id));
-
     if (linkedBookings.length > 0) {
       const targetBooking = linkedBookings.find(b => b.status !== 'CANCELLED') || linkedBookings[0];
+
+      if (patientLockStatus?.isFinalizedLocked) {
+        await recordAudit('UPDATE', 'PATIENT', current.rmNumber, req.user?.email || 'Staff', `Edit biodata pasien terkunci (layanan & pembayaran tidak diubah): ${fullName || current.fullName}`);
+        return res.json({ success: true, lockedFinals: true, message: 'Biodata pasien berhasil diperbarui (Metode & Pembayaran tetap terkunci karena tindakan selesai dan lunas)' });
+      }
 
       // Resolve Patient Category (REG vs VIP)
       let catId = targetBooking.patientCategoryId;
@@ -7161,6 +7248,13 @@ app.put('/api/bookings/:id', requireAuth, async (req: AuthRequest, res) => {
       return res.status(404).json({ error: 'Data booking tidak ditemukan' });
     }
 
+    const lockStatus = await getBookingLockStatus(bookingId);
+    if (lockStatus.isFinalizedLocked) {
+      return res.status(403).json({
+        error: 'Data Terkunci: Pasien sudah selesai tindakan dan pembayaran telah LUNAS. Metode khitan, jenis bius, dokter, jadwal, status, dan nominal pembayaran tidak dapat diubah.',
+      });
+    }
+
     const {
       methodType, anesthesiaType, doctorId, packageId, patientCategoryId,
       bookingDate, bookingTime, notes, status, discountAmount, dpAmount,
@@ -7452,6 +7546,17 @@ app.get('/api/procedures', requireAuth, async (req: AuthRequest, res) => {
 app.put('/api/procedures/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const procedureId = Number(req.params.id);
+    const existingProc = await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.id, procedureId));
+    if (existingProc.length === 0) {
+      return res.status(404).json({ error: 'Data tindakan tidak ditemukan' });
+    }
+    const lockStatus = await getBookingLockStatus(existingProc[0].bookingId);
+    if (lockStatus.isFinalizedLocked) {
+      return res.status(403).json({
+        error: 'Data Terkunci: Tindakan medis sudah SELESAI dan pembayaran telah LUNAS. Metode dan catatan tindakan tidak dapat diubah.',
+      });
+    }
+
     const {
       methodType, anesthesiaType, preCondition, procedureNotes, postCondition,
       careInstructions, controlDate, additionalNotes, checklistData, status,
@@ -7978,6 +8083,15 @@ app.post('/api/invoices/:id/void', requireAuth, async (req: AuthRequest, res) =>
     if (invList.length === 0) return res.status(404).json({ error: 'Invoice tidak ditemukan' });
     const invoice = invList[0];
 
+    if (invoice.bookingId) {
+      const lockStatus = await getBookingLockStatus(invoice.bookingId);
+      if (lockStatus.isFinalizedLocked) {
+        return res.status(403).json({
+          error: 'Invoice Terkunci: Tindakan pasien sudah SELESAI dan pembayaran telah LUNAS. Invoice yang sudah lunas tidak dapat di-VOID atau dibatalkan.',
+        });
+      }
+    }
+
     const now = new Date();
     const performer = req.user?.name || req.user?.email || 'Admin';
 
@@ -8017,12 +8131,30 @@ app.post('/api/invoices/:id/void', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
-// Legacy Cancel endpoint (mapped to same void logic)
+// Legacy Cancel endpoint (mapped to same void logic & finalized lock)
 app.put('/api/invoices/:id/cancel', requireAuth, async (req: AuthRequest, res) => {
   try {
+    const isAuthorized = await checkCashierAuthority(req);
+    if (!isAuthorized) {
+      return res.status(403).json({ error: 'Akses Ditolak: Pembatalan invoice hanya dapat dilakukan oleh kasir atau admin berwenang.' });
+    }
+
     const invoiceId = Number(req.params.id);
     const { reason } = req.body;
     const voidReason = reason || 'Pembatalan transaksi operasional';
+
+    const invList = await db.select().from(invoices).where(eq(invoices.id, invoiceId));
+    if (invList.length === 0) return res.status(404).json({ error: 'Invoice tidak ditemukan' });
+    const invoice = invList[0];
+
+    if (invoice.bookingId) {
+      const lockStatus = await getBookingLockStatus(invoice.bookingId);
+      if (lockStatus.isFinalizedLocked) {
+        return res.status(403).json({
+          error: 'Invoice Terkunci: Tindakan pasien sudah SELESAI dan pembayaran telah LUNAS. Invoice yang sudah lunas tidak dapat dibatalkan.',
+        });
+      }
+    }
 
     const now = new Date();
     const performer = req.user?.name || req.user?.email || 'Admin';

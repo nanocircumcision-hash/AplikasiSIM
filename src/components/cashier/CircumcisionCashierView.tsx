@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useClinic } from '../../context/ClinicContext';
 import { 
   Receipt, DollarSign, Search, Filter, CreditCard, 
-  CheckCircle2, AlertCircle, Clock, X, ShieldAlert, ArrowDownRight, Sparkles, ExternalLink, Printer
+  CheckCircle2, AlertCircle, Clock, X, ShieldAlert, ArrowDownRight, Sparkles, ExternalLink, Printer, Lock
 } from 'lucide-react';
 import { Invoice, TransactionItem } from '../../types';
 import { NanoMasterLogo, PrintReceiptIcon, PrintInvoiceIcon } from '../common/PrintIcons';
@@ -21,7 +21,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
   autoOpenPayment = false,
   onClearInitial,
 }) => {
-  const { invoices, payInvoice, cancelInvoice, voidInvoice, getTransactionItems, currentUser, settings, branches, activeBranchCode, showToast } = useClinic();
+  const { invoices, bookings, procedures, payInvoice, cancelInvoice, voidInvoice, getTransactionItems, currentUser, settings, branches, activeBranchCode, showToast } = useClinic();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
@@ -184,7 +184,23 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
     }
   };
 
+  const isInvoiceLocked = (inv: Invoice) => {
+    const statusStr = String(inv.status || '');
+    const isPaid = statusStr === 'PAID' || (inv.totalAmount > 0 && inv.remainingAmount === 0);
+    if (!isPaid || statusStr === 'CANCELLED' || statusStr === 'VOID') return false;
+    const linkedBooking = bookings.find((b) => b.id === inv.bookingId);
+    const linkedProc = procedures.find(
+      (p) => p.bookingId === inv.bookingId || p.patientId === inv.patientId
+    );
+    const isProcDone = linkedBooking?.status === 'COMPLETED' || linkedProc?.status === 'COMPLETED';
+    return isPaid && isProcDone;
+  };
+
   const handleCancelInvoice = async (inv: Invoice) => {
+    if (isInvoiceLocked(inv)) {
+      showToast('Data terkunci: Tindakan selesai & pembayaran lunas tidak dapat dibatalkan.', 'error');
+      return;
+    }
     if (currentUser?.role === 'staff') {
       showToast('Hanya Administrator yang memiliki hak akses membatalkan invoice.', 'error');
       return;
@@ -196,6 +212,10 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
   };
 
   const handleVoidInvoice = async (inv: Invoice) => {
+    if (isInvoiceLocked(inv)) {
+      showToast('Data terkunci: Tindakan selesai & pembayaran lunas tidak dapat di-VOID.', 'error');
+      return;
+    }
     if (currentUser?.role !== 'admin' && currentUser?.role !== 'owner') {
       showToast('Hanya Super Admin / Owner yang berwenang melakukan VOID pembatalan invoice.', 'error');
       return;
@@ -413,14 +433,24 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                         <PrintInvoiceIcon size={14} />
                         <span>Invoice A4</span>
                       </button>
-                      {(currentUser?.role === 'admin' || currentUser?.role === 'owner') && inv.status !== 'CANCELLED' && inv.status !== 'VOID' && (
-                        <button
-                          onClick={() => handleVoidInvoice(inv)}
-                          className="px-2.5 py-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-xl text-xs font-bold cursor-pointer transition-colors"
-                          title="Batalkan Invoice (VOID) & Kembalikan Stok"
+                      {isInvoiceLocked(inv) ? (
+                        <span
+                          className="px-2.5 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          title="Tindakan Selesai & Invoice Lunas — Pembayaran Terkunci Permanen"
                         >
-                          VOID
-                        </button>
+                          <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Terkunci</span>
+                        </span>
+                      ) : (
+                        (currentUser?.role === 'admin' || currentUser?.role === 'owner') && inv.status !== 'CANCELLED' && inv.status !== 'VOID' && (
+                          <button
+                            onClick={() => handleVoidInvoice(inv)}
+                            className="px-2.5 py-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-xl text-xs font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                            title="Batalkan Invoice (VOID) & Kembalikan Stok"
+                          >
+                            VOID
+                          </button>
+                        )
                       )}
                     </td>
                   </tr>

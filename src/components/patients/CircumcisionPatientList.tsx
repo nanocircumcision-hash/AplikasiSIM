@@ -4,7 +4,7 @@ import {
   Users, Search, Plus, Filter, Phone, MapPin, Heart, ShieldAlert,
   Baby, Calendar, UserPlus, CheckCircle, ChevronRight, Sparkles, X,
   Archive, RotateCcw, Trash2, Eye, ClipboardPaste, FileText, Wand2,
-  Clock, Stethoscope, UserCheck, CheckCircle2, Edit3, Save, AlertCircle, DollarSign, Printer
+  Clock, Stethoscope, UserCheck, CheckCircle2, Edit3, Save, AlertCircle, DollarSign, Printer, Lock
 } from 'lucide-react';
 import { CircumcisionPatient } from '../../types';
 import { calculateAge, getPatientAgeDisplay } from '../../utils/ageHelper';
@@ -51,7 +51,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
   const { 
     patients, guardians, doctors, categories, packages, circumcisionMethods,
     registerPatient, updatePatient, deletePatient, restorePatient, currentUser, employees, bookings,
-    activeBranchCode, showToast
+    procedures, invoices, activeBranchCode, showToast
   } = useClinic();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedGuardianFilter, setSelectedGuardianFilter] = useState<string>('ALL');
@@ -233,6 +233,30 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
   const editDp = Number(editFormData.dpAmount || 0);
   const editRemaining = Math.max(0, editNetTotal - editDp);
 
+  const isPatientTransactionLocked = (patientId: number) => {
+    const patientBookings = bookings.filter((b) => b.patientId === patientId && b.status !== 'CANCELLED');
+    const activeBooking = patientBookings[0] || bookings.find((b) => b.patientId === patientId);
+    if (!activeBooking) return false;
+
+    const procDone =
+      activeBooking.status === 'COMPLETED' ||
+      procedures.some((pr) => (pr.bookingId === activeBooking.id || pr.patientId === patientId) && pr.status === 'COMPLETED');
+    if (!procDone) return false;
+
+    const activeInvs = invoices.filter(
+      (inv) =>
+        (inv.bookingId === activeBooking.id || inv.patientId === patientId) &&
+        inv.status !== 'CANCELLED' &&
+        inv.status !== 'VOID'
+    );
+    const invoicePaid = activeInvs.some(
+      (inv) => inv.status === 'PAID' || (inv.totalAmount > 0 && inv.remainingAmount === 0)
+    );
+    return procDone && invoicePaid;
+  };
+
+  const isEditServiceAndPaymentLocked = patientToEdit ? isPatientTransactionLocked(patientToEdit.id) : false;
+
   const handleOpenEditModal = (p: CircumcisionPatient) => {
     const linkedBk = bookings.find(b => b.patientId === p.id && b.status !== 'CANCELLED') || bookings.find(b => b.patientId === p.id);
 
@@ -298,7 +322,30 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
 
     try {
       setIsSubmittingEdit(true);
-      const res = await updatePatient(patientToEdit.id, editFormData);
+      const payloadToSend = isEditServiceAndPaymentLocked
+        ? {
+            fullName: editFormData.fullName,
+            nickname: editFormData.nickname,
+            nik: editFormData.nik,
+            gender: editFormData.gender,
+            birthPlace: editFormData.birthPlace,
+            birthDate: editFormData.birthDate,
+            school: editFormData.school,
+            grade: editFormData.grade,
+            weightKg: editFormData.weightKg,
+            heightCm: editFormData.heightCm,
+            allergies: editFormData.allergies,
+            notes: editFormData.notes,
+            address: editFormData.address,
+            phone: editFormData.phone,
+            guardianName: editFormData.guardianName,
+            guardianPhone: editFormData.guardianPhone,
+            guardianRelationship: editFormData.guardianRelationship,
+            fatherName: editFormData.fatherName,
+            motherName: editFormData.motherName,
+          }
+        : editFormData;
+      const res = await updatePatient(patientToEdit.id, payloadToSend);
       if (res.success) {
         setPatientToEdit(null);
         if (selectedPatientDetail && selectedPatientDetail.id === patientToEdit.id) {
@@ -664,6 +711,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
               ) : (
                 filteredPatients.map((p) => {
                   const isDeleted = (p as any).isDeleted;
+                  const isLocked = isPatientTransactionLocked(p.id);
                   return (
                     <tr key={p.id} className={`hover:bg-slate-50/80 transition-colors ${isDeleted ? 'bg-amber-50/40 opacity-75' : ''}`}>
                       <td className="py-2.5 px-3">
@@ -672,6 +720,15 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                           <span className="px-1.5 py-0.2 rounded text-[9px] font-black uppercase tracking-wider bg-sky-50 text-sky-800 border border-sky-200">
                             {p.branchCode || 'PUSAT'}
                           </span>
+                          {isLocked && !isDeleted && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300"
+                              title="Tindakan Selesai & Pembayaran Lunas — Metode & Pembayaran Terkunci"
+                            >
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>Lunas &amp; Terkunci</span>
+                            </span>
+                          )}
                           {isDeleted && (
                             <span className="px-1.5 py-0.2 rounded text-[9px] font-black bg-rose-100 text-rose-800">
                               Arsip
@@ -729,11 +786,23 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                           {!isDeleted && (
                             <button
                               onClick={() => handleOpenEditModal(p)}
-                              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300/80 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer flex items-center gap-1 shadow-2xs"
-                              title="Edit Data Pasien, Paket & Finansial (Core Data)"
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer flex items-center gap-1 shadow-2xs whitespace-nowrap shrink-0 ${
+                                isLocked
+                                  ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300'
+                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300/80'
+                              }`}
+                              title={
+                                isLocked
+                                  ? 'Tindakan & Pembayaran Sudah Lunas (Terkunci). Klik untuk edit biodata saja.'
+                                  : 'Edit Data Pasien, Paket & Finansial (Core Data)'
+                              }
                             >
-                              <Edit3 className="w-3.5 h-3.5 text-amber-700" />
-                              <span>Edit</span>
+                              {isLocked ? (
+                                <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                              ) : (
+                                <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+                              )}
+                              <span>{isLocked ? 'Edit Biodata' : 'Edit'}</span>
                             </button>
                           )}
                           {isAdmin && (
@@ -1831,12 +1900,21 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
               <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
                 
                 {/* Synchronization Callout */}
-                <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 flex items-start gap-2.5 text-amber-900 text-xs">
-                  <Sparkles className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div className="leading-relaxed">
-                    <strong>Pusat Data Pasien (Single Source of Truth):</strong> Anda dapat mengubah nama, alamat, kontak HP/WA, paket VIP/Reguler, metode khitan, diskon, harga, dokter, dan jadwal tindakan. Semua perubahan akan disinkronkan langsung ke rekam medis dan tagihan kasir.
+                {isEditServiceAndPaymentLocked ? (
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-start gap-2.5 text-emerald-950 text-xs">
+                    <Lock className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="leading-relaxed">
+                      <strong>Tindakan Selesai &amp; Pembayaran Lunas (Terkunci):</strong> Anda hanya dapat memperbarui <strong>biodata, alamat, dan kontak HP/WA pasien</strong>. Paket layanan, metode khitan, dokter, jadwal, harga, diskon, dan DP telah dikunci permanen demi keamanan data keuangan dan rekam medis.
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 flex items-start gap-2.5 text-amber-900 text-xs">
+                    <Sparkles className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="leading-relaxed">
+                      <strong>Pusat Data Pasien (Single Source of Truth):</strong> Anda dapat mengubah nama, alamat, kontak HP/WA, paket VIP/Reguler, metode khitan, diskon, harga, dokter, dan jadwal tindakan. Semua perubahan akan disinkronkan langsung ke rekam medis dan tagihan kasir.
+                    </div>
+                  </div>
+                )}
 
                 {/* Bagian 1: Identitas & Medis Pasien */}
                 <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200 space-y-3">
@@ -2110,18 +2188,42 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                 </div>
 
                 {/* Bagian 3: Core Layanan Khitan yang Terhubung (Booking, Tindakan, Kasir) */}
-                <div className="bg-gradient-to-br from-indigo-50/90 via-sky-50/60 to-purple-50/70 p-4 rounded-2xl border border-indigo-200/90 space-y-3.5 shadow-2xs">
-                  <div className="flex items-center justify-between pb-2 border-b border-indigo-200/70">
+                <div className={`p-4 rounded-2xl border space-y-3.5 shadow-2xs ${
+                  isEditServiceAndPaymentLocked
+                    ? 'bg-slate-100/90 border-slate-300 opacity-90'
+                    : 'bg-gradient-to-br from-indigo-50/90 via-sky-50/60 to-purple-50/70 border-indigo-200/90'
+                }`}>
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-indigo-200/70 flex-wrap">
                     <div className="flex items-center gap-2">
-                      <Stethoscope className="w-4 h-4 text-indigo-700" />
+                      {isEditServiceAndPaymentLocked ? (
+                        <Lock className="w-4 h-4 text-rose-600" />
+                      ) : (
+                        <Stethoscope className="w-4 h-4 text-indigo-700" />
+                      )}
                       <span className="text-xs font-black text-indigo-950 uppercase tracking-wider">
-                        Paket Khitan, Metode, Harga & Finansial (Sinkronisasi Seluruh Modul)
+                        Paket Khitan, Metode, Harga &amp; Finansial (Sinkronisasi Seluruh Modul)
                       </span>
                     </div>
-                    <span className="text-[10px] font-black uppercase text-indigo-800 bg-white/90 px-2 py-0.5 rounded-md border border-indigo-200">
-                      Core Connected
-                    </span>
+                    {isEditServiceAndPaymentLocked ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase text-rose-800 bg-rose-100 px-2 py-0.5 rounded-md border border-rose-300">
+                        <Lock className="w-3 h-3" />
+                        Terkunci (Selesai &amp; Lunas)
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-black uppercase text-indigo-800 bg-white/90 px-2 py-0.5 rounded-md border border-indigo-200">
+                        Core Connected
+                      </span>
+                    )}
                   </div>
+
+                  {isEditServiceAndPaymentLocked && (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-xs text-rose-900">
+                      <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <div className="leading-relaxed">
+                        <strong>Data Layanan &amp; Pembayaran Terkunci Permanen:</strong> Pasien telah menyelesaikan tindakan khitan dan pembayaran berstatus <strong>LUNAS</strong>. Pilihan paket, metode khitan, dokter, jadwal, tarif, diskon, dan DP tidak dapat diubah lagi.
+                      </div>
+                    </div>
+                  )}
 
                   {/* Paket Reguler vs VIP Switcher */}
                   <div>
@@ -2131,7 +2233,9 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
+                        disabled={isEditServiceAndPaymentLocked}
                         onClick={() => {
+                          if (isEditServiceAndPaymentLocked) return;
                           const newCatId = 1;
                           const pkg = packages.find(p => p.id === Number(editFormData.plannedPackageId));
                           const defPrice = pkg?.prices?.find(p => p.patientCategoryId === newCatId)?.price || 1800000;
@@ -2141,7 +2245,9 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                             plannedPackagePrice: defPrice,
                           });
                         }}
-                        className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
+                        className={`p-2.5 rounded-xl border text-left transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
+                          isEditServiceAndPaymentLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                        } ${
                           editFormData.plannedPackageCategory === 'REG'
                             ? 'bg-white border-indigo-500 ring-2 ring-indigo-400/40 shadow-xs'
                             : 'bg-white/60 border-slate-200 hover:bg-white text-slate-600'
@@ -2160,7 +2266,9 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
 
                       <button
                         type="button"
+                        disabled={isEditServiceAndPaymentLocked}
                         onClick={() => {
+                          if (isEditServiceAndPaymentLocked) return;
                           const newCatId = 2;
                           const pkg = packages.find(p => p.id === Number(editFormData.plannedPackageId));
                           const defPrice = pkg?.prices?.find(p => p.patientCategoryId === newCatId)?.price || 2500000;
@@ -2170,7 +2278,9 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                             plannedPackagePrice: defPrice,
                           });
                         }}
-                        className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
+                        className={`p-2.5 rounded-xl border text-left transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
+                          isEditServiceAndPaymentLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                        } ${
                           editFormData.plannedPackageCategory === 'VIP'
                             ? 'bg-amber-50/90 border-amber-500 ring-2 ring-amber-400/40 shadow-xs'
                             : 'bg-white/60 border-slate-200 hover:bg-white text-slate-600'
@@ -2199,6 +2309,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         Pilihan Paket / Metode Khitan:
                       </label>
                       <select
+                        disabled={isEditServiceAndPaymentLocked}
                         value={editFormData.plannedPackageId}
                         onChange={(e) => {
                           const pId = Number(e.target.value);
@@ -2211,7 +2322,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                             plannedPackagePrice: defPrice,
                           });
                         }}
-                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         {packages.map((pkg) => {
                           const pObj = pkg.prices?.find(p => p.patientCategoryId === editCatId);
@@ -2232,9 +2343,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         Pilihan Jenis Bius / Anestesi:
                       </label>
                       <select
+                        disabled={isEditServiceAndPaymentLocked}
                         value={editFormData.plannedAnesthesiaType}
                         onChange={(e) => setEditFormData({ ...editFormData, plannedAnesthesiaType: e.target.value })}
-                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         <option value="Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)">
                           Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)
@@ -2259,9 +2371,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                       <input
                         type="date"
                         required
+                        disabled={isEditServiceAndPaymentLocked}
                         value={editFormData.plannedProcedureDate}
                         onChange={(e) => setEditFormData({ ...editFormData, plannedProcedureDate: e.target.value })}
-                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
 
@@ -2273,9 +2386,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                       </label>
                       <input
                         type="time"
+                        disabled={isEditServiceAndPaymentLocked}
                         value={editFormData.plannedProcedureTime}
                         onChange={(e) => setEditFormData({ ...editFormData, plannedProcedureTime: e.target.value })}
-                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       />
                     </div>
 
@@ -2286,9 +2400,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         Dokter Operator:
                       </label>
                       <select
+                        disabled={isEditServiceAndPaymentLocked}
                         value={editFormData.plannedDoctorId}
                         onChange={(e) => setEditFormData({ ...editFormData, plannedDoctorId: Number(e.target.value) })}
-                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         {doctors.map((d) => (
                           <option key={d.id} value={d.id}>
@@ -2303,7 +2418,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                   <div className="p-4 bg-white/90 rounded-2xl border border-indigo-200 shadow-xs space-y-3">
                     <div className="flex items-center gap-1.5 text-xs font-black text-indigo-950 pb-2 border-b border-indigo-100">
                       <DollarSign className="w-4 h-4 text-emerald-600" />
-                      <span>Rincian Finansial Tarif, Diskon & Pelunasan Kasir</span>
+                      <span>Rincian Finansial Tarif, Diskon &amp; Pelunasan Kasir</span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2314,9 +2429,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         <input
                           type="number"
                           min={0}
+                          disabled={isEditServiceAndPaymentLocked}
                           value={editFormData.plannedPackagePrice}
                           onChange={(e) => setEditFormData({ ...editFormData, plannedPackagePrice: Math.max(0, Number(e.target.value)) })}
-                          className="w-full py-1.5 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold font-mono text-slate-900 focus:ring-2 focus:ring-indigo-500"
+                          className="w-full py-1.5 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold font-mono text-slate-900 focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                         />
                       </div>
 
@@ -2327,9 +2443,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         <input
                           type="number"
                           min={0}
+                          disabled={isEditServiceAndPaymentLocked}
                           value={editFormData.discountAmount}
                           onChange={(e) => setEditFormData({ ...editFormData, discountAmount: Math.max(0, Number(e.target.value)) })}
-                          className="w-full py-1.5 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold font-mono text-slate-900 focus:ring-2 focus:ring-indigo-500"
+                          className="w-full py-1.5 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold font-mono text-slate-900 focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                           placeholder="0"
                         />
                       </div>
@@ -2341,9 +2458,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         <input
                           type="number"
                           min={0}
+                          disabled={isEditServiceAndPaymentLocked}
                           value={editFormData.dpAmount}
                           onChange={(e) => setEditFormData({ ...editFormData, dpAmount: Math.max(0, Number(e.target.value)) })}
-                          className="w-full py-1.5 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold font-mono text-slate-900 focus:ring-2 focus:ring-indigo-500"
+                          className="w-full py-1.5 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold font-mono text-slate-900 focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                           placeholder="0"
                         />
                       </div>
@@ -2396,9 +2514,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         Sumber Informasi Pendaftaran:
                       </label>
                       <select
+                        disabled={isEditServiceAndPaymentLocked}
                         value={editFormData.patientSource}
                         onChange={(e) => setEditFormData({ ...editFormData, patientSource: e.target.value })}
-                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         <option value="WhatsApp / Chat Pendaftaran">WhatsApp / Chat Pendaftaran</option>
                         <option value="TikTok">TikTok</option>
@@ -2416,9 +2535,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         Petugas Closing Pendaftaran:
                       </label>
                       <select
+                        disabled={isEditServiceAndPaymentLocked}
                         value={editFormData.closingStaffId}
                         onChange={(e) => setEditFormData({ ...editFormData, closingStaffId: e.target.value })}
-                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       >
                         <option value="">-- Tanpa Fee Closing / Online WA --</option>
                         {employees.map((emp) => (
@@ -2448,17 +2568,17 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                   <button
                     type="submit"
                     disabled={isSubmittingEdit}
-                    className="px-5 py-2.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-sm shadow-amber-600/20 cursor-pointer transition-all disabled:opacity-50"
+                    className="px-5 py-2.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-sm shadow-amber-600/20 cursor-pointer transition-all disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     {isSubmittingEdit ? (
                       <>
                         <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        <span>Menyimpan & Menyinkronkan...</span>
+                        <span>Menyimpan &amp; Menyinkronkan...</span>
                       </>
                     ) : (
                       <>
                         <Save className="w-4 h-4" />
-                        <span>Simpan & Sinkronkan ke Semua Menu</span>
+                        <span>{isEditServiceAndPaymentLocked ? 'Simpan Biodata Pasien' : 'Simpan & Sinkronkan ke Semua Menu'}</span>
                       </>
                     )}
                   </button>
