@@ -200,13 +200,34 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
       showToast('Silakan isi Nama Lengkap Anak terlebih dahulu untuk mencetak Nota DP', 'info');
       return;
     }
+    const selectedExistingGuardian = useExistingGuardian
+      ? guardians.find((g) => g.id === Number(selectedGuardianId))
+      : undefined;
+    const resolvedGuardianName =
+      selectedExistingGuardian?.name ||
+      formData.guardianName?.trim() ||
+      formData.fatherName?.trim() ||
+      formData.motherName?.trim() ||
+      undefined;
+    const resolvedGuardianPhone =
+      selectedExistingGuardian?.phone ||
+      formData.phone?.trim() ||
+      formData.alternatePhone?.trim() ||
+      undefined;
+    const resolvedMethod =
+      formData.plannedMethodType || regSelectedPkg?.name || 'Paket Khitan';
+
     setDpReceiptPreview({
       receiptNumber: 'NOTA-DP-PENDAFTARAN',
       patientName: formData.fullName.trim(),
+      guardianName: resolvedGuardianName,
       rmNumber: 'Menunggu Penerbitan RM',
       date: new Date().toISOString().split('T')[0],
-      packageName: formData.plannedMethodType || regSelectedPkg?.name || 'Paket Khitan',
+      packageName: resolvedMethod,
+      methodName: resolvedMethod,
       packageCategory: formData.plannedPackageCategory || 'REG',
+      scheduledDate: formData.plannedProcedureDate || undefined,
+      scheduledTime: formData.plannedProcedureTime || undefined,
       subtotal: regActivePrice,
       discount: regDiscount,
       totalAmount: regNetTotal,
@@ -218,6 +239,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
         : undefined,
       branchCode: activeBranchCode || 'PUSAT',
       cashierName: currentUser?.fullName || currentUser?.name || currentUser?.username || 'Kasir / Admin',
+      patientPhone: resolvedGuardianPhone,
     });
   };
 

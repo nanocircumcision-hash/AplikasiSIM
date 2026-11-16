@@ -1,8 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Printer, X, FileText, Receipt } from 'lucide-react';
+import {
+  Printer,
+  X,
+  FileText,
+  Receipt,
+  Download,
+  MessageCircle,
+  AlertCircle,
+  CheckCircle2,
+  ExternalLink,
+} from 'lucide-react';
 import { useClinic } from '../../context/ClinicContext';
 import { NanoMasterLogo } from '../common/PrintIcons';
+import { downloadElementAsPdf, PdfExportOptions } from '../../utils/pdfHelper';
+import { shareElementPdfToWhatsApp } from '../../utils/receiptShareHelper';
 
 export interface DpReceiptData {
   receiptNumber?: string;
@@ -20,6 +32,11 @@ export interface DpReceiptData {
   notes?: string;
   branchCode?: string;
   cashierName?: string;
+  patientPhone?: string;
+  guardianName?: string;
+  methodName?: string;
+  scheduledDate?: string;
+  scheduledTime?: string;
 }
 
 interface DpReceiptPrintModalProps {
@@ -33,8 +50,19 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
   onClose,
   data,
 }) => {
-  const { settings, branches, activeBranchCode, currentUser } = useClinic();
+  const { settings, branches, activeBranchCode, currentUser, showToast } = useClinic();
   const [paperMode, setPaperMode] = useState<'NOTA' | 'THERMAL'>('NOTA');
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isSharingWa, setIsSharingWa] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<{
+    type: 'success' | 'warning' | 'error';
+    message: string;
+    waUrl?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setShareFeedback(null);
+  }, [isOpen, data]);
 
   useEffect(() => {
     const handleAfterPrint = () => {
@@ -116,6 +144,136 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
     : hasDp
       ? 'STATUS: DP (BELUM LUNAS)'
       : 'STATUS: BELUM LUNAS';
+
+  const buildPdfFilename = () => {
+    const safeName = (data.patientName || 'Pasien')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    const safeRef = (data.rmNumber || data.receiptNumber || 'NOTA-DP')
+      .replace(/[^a-zA-Z0-9-]+/g, '_')
+      .replace(/^_|_$/g, '');
+    const datePart = data.date || new Date().toISOString().slice(0, 10);
+    return `Nota-DP_${safeRef}_${safeName}_${datePart}.pdf`;
+  };
+
+  const getPdfExportOptions = (filename: string): PdfExportOptions => {
+    if (paperMode === 'THERMAL') {
+      return {
+        filename,
+        format: [80, 150],
+        orientation: 'portrait',
+        margin: [4, 4, 4, 4],
+        scale: 2,
+        cloneWidth: '72mm',
+        cloneMaxWidth: '72mm',
+        autoThermalHeight: true,
+      };
+    }
+    return {
+      filename,
+      format: 'a4',
+      orientation: 'portrait',
+      margin: [10, 10, 10, 10],
+      scale: 2,
+      cloneWidth: '186mm',
+      cloneMaxWidth: '190mm',
+    };
+  };
+
+  const handleDownloadPdf = async () => {
+    if (isExportingPdf || isSharingWa) return;
+    setIsExportingPdf(true);
+    setShareFeedback(null);
+    const filename = buildPdfFilename();
+
+    try {
+      const result = await downloadElementAsPdf(
+        'dp-receipt-print-document',
+        getPdfExportOptions(filename)
+      );
+      if (!result.success) {
+        const errMsg = result.error || 'Gagal mengunduh PDF nota.';
+        setShareFeedback({ type: 'error', message: errMsg });
+        showToast(errMsg, 'error');
+        return;
+      }
+      const okMsg = `File PDF "${result.filename || filename}" berhasil diunduh ke perangkat Anda.`;
+      setShareFeedback({ type: 'success', message: okMsg });
+      showToast(okMsg, 'success');
+    } catch (err: any) {
+      const errMsg = err?.message || 'Terjadi kesalahan saat membuat PDF nota.';
+      setShareFeedback({ type: 'error', message: errMsg });
+      showToast(errMsg, 'error');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handleShareWhatsApp = async () => {
+    if (isExportingPdf || isSharingWa) return;
+    setIsSharingWa(true);
+    setShareFeedback(null);
+    const filename = buildPdfFilename();
+
+    try {
+      const result = await shareElementPdfToWhatsApp(
+        'dp-receipt-print-document',
+        getPdfExportOptions(filename),
+        {
+          clinicName,
+          guardianName: data.guardianName,
+          patientName: data.patientName || 'Pasien',
+          rmNumber: data.rmNumber,
+          receiptNumber: data.receiptNumber,
+          dateFormatted: formatDateIndo(data.date),
+          packageName: data.packageName,
+          methodName: data.methodName || data.packageName,
+          packageCategory: data.packageCategory,
+          scheduledDateFormatted: data.scheduledDate ? formatDateIndo(data.scheduledDate) : undefined,
+          scheduledTime: data.scheduledTime,
+          totalAmountFormatted: formatRupiah(data.totalAmount),
+          dpAmountFormatted: formatRupiah(data.dpAmount),
+          remainingAmountFormatted:
+            data.remainingAmount > 0 ? formatRupiah(data.remainingAmount) : 'LUNAS (Rp 0)',
+          statusLabel: paymentStatusLabel,
+          cashierName,
+          patientPhone: data.patientPhone,
+          pdfFilename: filename,
+        }
+      );
+
+      if (!result.success) {
+        const errMsg = result.error || 'Gagal memproses PDF untuk dibagikan ke WhatsApp.';
+        setShareFeedback({ type: 'error', message: errMsg, waUrl: result.waUrl });
+        showToast(errMsg, 'error');
+        return;
+      }
+
+      if (result.cancelled) {
+        return;
+      }
+
+      if (result.sharedDirectPdf) {
+        const okMsg = `File PDF "${result.filename || filename}" & keterangan invoice DP berhasil dibagikan langsung ke WhatsApp.`;
+        setShareFeedback({ type: 'success', message: okMsg });
+        showToast('Nota PDF dibagikan langsung ke WhatsApp!', 'success');
+      } else if (result.popupBlocked) {
+        const warnMsg = `PDF "${result.filename || filename}" berhasil diunduh, namun browser memblokir pop-up tab WhatsApp Web. Klik tombol "Buka WhatsApp Web" di bawah ini lalu tarik/lampirkan file PDF tersebut (teks chat juga sudah disalin ke clipboard).`;
+        setShareFeedback({ type: 'warning', message: warnMsg, waUrl: result.waUrl });
+        showToast('Pop-up WhatsApp diblokir browser. Gunakan tombol Buka WhatsApp Web.', 'info');
+      } else {
+        const okMsg = `File PDF "${result.filename || filename}" langsung diunduh & WhatsApp Web dibuka dengan keterangan wali, No. RM, jadwal & metode sunat. Silakan lampirkan (📎) file PDF tersebut di chat WhatsApp.`;
+        setShareFeedback({ type: 'success', message: okMsg, waUrl: result.waUrl });
+        showToast('PDF diunduh & WhatsApp Web dibuka!', 'success');
+      }
+    } catch (err: any) {
+      const errMsg = err?.message || 'Gagal membagikan nota ke WhatsApp Web.';
+      setShareFeedback({ type: 'error', message: errMsg });
+      showToast(errMsg, 'error');
+    } finally {
+      setIsSharingWa(false);
+    }
+  };
 
   const handlePrint = () => {
     document.body.classList.add('is-printing-dp-modal');
@@ -226,6 +384,12 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
                     <span className="text-slate-500 w-24 shrink-0">Nama Pasien</span>
                     <span className="font-black text-slate-950">: {data.patientName || '-'}</span>
                   </div>
+                  {data.guardianName && (
+                    <div className="flex items-start gap-2">
+                      <span className="text-slate-500 w-24 shrink-0">Wali Pasien</span>
+                      <span className="font-bold text-slate-900">: {data.guardianName}</span>
+                    </div>
+                  )}
                   <div className="flex items-start gap-2">
                     <span className="text-slate-500 w-24 shrink-0">No. Rekam Medis</span>
                     <span className="font-mono font-bold text-slate-900">
@@ -244,6 +408,15 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
                       {data.receiptNumber || 'NOTA-DP-SEMENTARA'}
                     </span>
                   </div>
+                  {data.scheduledDate && (
+                    <div className="flex sm:justify-end gap-2">
+                      <span className="text-slate-500">Jadwal Sunat:</span>
+                      <span className="font-bold text-slate-900">
+                        {formatDateIndo(data.scheduledDate)}
+                        {data.scheduledTime ? ` (${data.scheduledTime} WIB)` : ''}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -253,7 +426,7 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
                   <thead>
                     <tr className="border-y border-slate-950 bg-slate-50">
                       <th className="py-2 px-2.5 text-left font-black uppercase text-slate-900">
-                        Keterangan Layanan / Paket
+                        Keterangan Layanan / Metode Sunat
                       </th>
                       <th className="py-2 px-2.5 text-right font-black uppercase text-slate-900 w-40">
                         Nominal
@@ -263,7 +436,7 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
                   <tbody className="divide-y divide-slate-200">
                     <tr>
                       <td className="py-2.5 px-2.5">
-                        <div className="font-bold text-slate-950">{data.packageName}</div>
+                        <div className="font-bold text-slate-950">{data.methodName || data.packageName}</div>
                         {data.packageCategory && (
                           <div className="text-[10px] text-slate-600 font-semibold mt-0.5">
                             Kategori Paket: {data.packageCategory}
@@ -382,6 +555,12 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
                   <span>Pasien</span>
                   <span className="font-bold text-right">{data.patientName || '-'}</span>
                 </div>
+                {data.guardianName && (
+                  <div className="flex justify-between gap-2">
+                    <span>Wali</span>
+                    <span className="text-right">{data.guardianName}</span>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <span>No. RM</span>
                   <span className="text-right">{data.rmNumber || 'Menunggu RM'}</span>
@@ -390,11 +569,20 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
                   <span>No. Ref</span>
                   <span className="text-right">{data.receiptNumber || 'NOTA-DP'}</span>
                 </div>
+                {data.scheduledDate && (
+                  <div className="flex justify-between gap-2">
+                    <span>Jadwal</span>
+                    <span className="text-right">
+                      {formatDateIndo(data.scheduledDate)}
+                      {data.scheduledTime ? ` ${data.scheduledTime}` : ''}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="py-2 border-b border-dashed border-slate-400 space-y-1 text-[10.5px]">
                 <div className="flex justify-between gap-2 font-bold">
-                  <span>{data.packageName}</span>
+                  <span>{data.methodName || data.packageName}</span>
                   <span className="tabular-nums">{formatRupiah(data.subtotal)}</span>
                 </div>
                 {Number(data.discount || 0) > 0 && (
@@ -440,26 +628,94 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
         </div>
 
         {/* Action Footer (Tidak ikut tercetak) */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 shrink-0 no-print">
-          <div className="text-[11px] font-medium text-slate-600">
-            Menampilkan kasir bertugas: <strong className="text-slate-900">{cashierName}</strong>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 shrink-0 no-print space-y-2.5">
+          {shareFeedback && (
+            <div
+              className={`p-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                shareFeedback.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : shareFeedback.type === 'warning'
+                    ? 'bg-amber-50 border-amber-300 text-amber-950'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+              }`}
             >
-              Tutup
-            </button>
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Cetak Nota Sekarang</span>
-            </button>
+              <div className="flex items-start gap-2 flex-1 min-w-[200px]">
+                {shareFeedback.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      shareFeedback.type === 'error' ? 'text-rose-600' : 'text-amber-600'
+                    }`}
+                  />
+                )}
+                <span className="leading-snug font-medium">{shareFeedback.message}</span>
+              </div>
+              {shareFeedback.waUrl && (
+                <a
+                  href={shareFeedback.waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-black uppercase tracking-wider inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka WhatsApp Web</span>
+                </a>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="text-[11px] font-medium text-slate-600">
+              Menampilkan kasir bertugas: <strong className="text-slate-900">{cashierName}</strong>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={isExportingPdf || isSharingWa}
+                className="px-3.5 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={isExportingPdf || isSharingWa}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold uppercase tracking-wider shadow-xs cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+                title="Simpan nota ini sebagai file PDF"
+              >
+                {isExportingPdf ? (
+                  <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{isExportingPdf ? 'Membuat PDF...' : 'Unduh PDF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleShareWhatsApp}
+                disabled={isExportingPdf || isSharingWa}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+                title="Unduh PDF nota & buka WhatsApp Web di browser"
+              >
+                {isSharingWa ? (
+                  <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <MessageCircle className="w-3.5 h-3.5" />
+                )}
+                <span>{isSharingWa ? 'Menyiapkan...' : 'Bagikan ke WhatsApp'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePrint}
+                disabled={isExportingPdf || isSharingWa}
+                className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Cetak Nota Sekarang</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

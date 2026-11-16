@@ -113,13 +113,21 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
     const latestDpPayment = inv.payments && inv.payments.length > 0
       ? inv.payments[inv.payments.length - 1]
       : undefined;
+    const linkedBooking = bookings.find((b) => b.id === inv.bookingId);
+    const resolvedMethod =
+      linkedBooking?.methodType || inv.packageName || linkedBooking?.packageName || 'Paket Khitan';
+
     setDpReceiptData({
       receiptNumber: inv.invoiceNumber,
       patientName: inv.patientName,
+      guardianName: inv.guardianName || linkedBooking?.guardianName || undefined,
       rmNumber: inv.rmNumber,
       date: inv.invoiceDate,
-      packageName: inv.packageName || 'Paket Khitan',
+      packageName: inv.packageName || resolvedMethod,
+      methodName: resolvedMethod,
       packageCategory: inv.categoryCode,
+      scheduledDate: linkedBooking?.bookingDate || undefined,
+      scheduledTime: linkedBooking?.bookingTime || undefined,
       subtotal: inv.subtotal,
       discount: inv.discount,
       totalAmount: inv.totalAmount,
@@ -129,6 +137,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
       notes: inv.notes || undefined,
       branchCode: inv.branchCode || activeBranchCode || 'PUSAT',
       cashierName: currentUser?.fullName || currentUser?.name || currentUser?.username || 'Kasir / Admin',
+      patientPhone: inv.guardianPhone || linkedBooking?.guardianPhone || undefined,
     });
   };
 
