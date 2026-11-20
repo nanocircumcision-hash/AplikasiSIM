@@ -346,18 +346,18 @@ async function seedInitialData() {
       console.log('Seeding initial circumcision methods & packages...');
       const methodsSeed = [
         {
-          name: 'Klem Nano Sealer',
-          description: 'Metode khitan modern menggunakan klem steril dan perekat luka bedah (sealer) tanpa perban/jahitan.',
-          notes: 'Minim nyeri, luka cepat kering, anak bisa langsung beraktivitas normal dan mandi.',
-          regulerPrice: 1800000,
-          vipPrice: 2500000,
-        },
-        {
-          name: 'Super Ring Khitan',
-          description: 'Teknologi cincin khitan steril tanpa jahitan, tanpa jarum suntik, dan tanpa perban pelindung.',
-          notes: 'Cincin akan terlepas secara alami dan higienis dalam rentang 7-14 hari pasca tindakan.',
+          name: 'Metode Glans Pro Bipolar Pensealer',
+          description: 'Metode khitan modern bipolar pen sealer tanpa jahitan dan minim pendarahan.',
+          notes: 'Minim nyeri, luka cepat kering, anak bisa langsung beraktivitas normal.',
           regulerPrice: 2000000,
           vipPrice: 2700000,
+        },
+        {
+          name: 'Metode Tindakan Nano Klemp',
+          description: 'Metode khitan klem steril generasi terbaru yang nyaman dan higienis.',
+          notes: 'Proses cepat, tanpa jahitan, aman untuk anak aktif.',
+          regulerPrice: 1800000,
+          vipPrice: 2500000,
         },
         {
           name: 'Laser CO2 / Cauter Presisi',
@@ -568,35 +568,6 @@ async function seedInitialData() {
             vipFee: 550000,
             description: 'Fee dokter tindakan Laser CO2 / Cauter pasien dewasa',
           },
-          // 4. Super Ring Khitan
-          {
-            methodName: 'Super Ring Khitan',
-            patientCondition: 'STANDAR',
-            regulerFee: 300000,
-            vipFee: 400000,
-            description: 'Fee dokter tindakan Super Ring anak standar',
-          },
-          {
-            methodName: 'Super Ring Khitan',
-            patientCondition: 'GEMUK',
-            regulerFee: 350000,
-            vipFee: 450000,
-            description: 'Fee dokter tindakan Super Ring anak gemuk',
-          },
-          {
-            methodName: 'Super Ring Khitan',
-            patientCondition: 'ABK',
-            regulerFee: 400000,
-            vipFee: 500000,
-            description: 'Fee dokter tindakan Super Ring anak ABK',
-          },
-          {
-            methodName: 'Super Ring Khitan',
-            patientCondition: 'DEWASA',
-            regulerFee: 450000,
-            vipFee: 600000,
-            description: 'Fee dokter tindakan Super Ring pasien dewasa',
-          },
         ];
 
         for (const rule of defaultMethodFeeSeeds) {
@@ -653,6 +624,62 @@ async function seedInitialData() {
       }
     } catch (mErr: any) {
       console.warn('Notice seeding doctorMethodFeeRules:', mErr?.message || mErr);
+    }
+
+    // 10. Cleanup legacy default methods/packages ("Klem Nano Sealer" & "Super Ring Khitan")
+    try {
+      const removedNames = ['klem nano sealer', 'super ring khitan'];
+      const allRules = await db.select().from(doctorMethodFeeRules);
+      for (const rule of allRules) {
+        if (removedNames.includes((rule.methodName || '').trim().toLowerCase())) {
+          await db.delete(doctorMethodFeeRules).where(eq(doctorMethodFeeRules.id, rule.id));
+        }
+      }
+
+      const allPkgs = await db.select().from(circumcisionPackages);
+      const targetPkgs = allPkgs.filter(p => removedNames.includes((p.name || '').trim().toLowerCase()));
+      const remainingPkgIds = new Set<number>();
+      const remainingPkgNames = new Set<string>();
+
+      for (const pkg of targetPkgs) {
+        const hasBooking = await db.select({ id: bookings.id }).from(bookings).where(eq(bookings.packageId, pkg.id)).limit(1);
+        const hasDocFee = await db.select({ id: doctorFeeTransactions.id }).from(doctorFeeTransactions).where(eq(doctorFeeTransactions.packageId, pkg.id)).limit(1);
+
+        if (hasBooking.length > 0 || hasDocFee.length > 0) {
+          await db.update(circumcisionPackages).set({ isActive: false }).where(eq(circumcisionPackages.id, pkg.id));
+          remainingPkgIds.add(pkg.id);
+          remainingPkgNames.add((pkg.name || '').trim().toLowerCase());
+        } else {
+          try {
+            await db.delete(packageIncludedItems).where(eq(packageIncludedItems.packageId, pkg.id));
+            await db.delete(packagePrices).where(eq(packagePrices.packageId, pkg.id));
+            await db.delete(doctorFeeRules).where(eq(doctorFeeRules.packageId, pkg.id));
+            await db.delete(employeeFeeRules).where(eq(employeeFeeRules.packageId, pkg.id));
+            await db.delete(circumcisionPackages).where(eq(circumcisionPackages.id, pkg.id));
+          } catch {
+            await db.update(circumcisionPackages).set({ isActive: false }).where(eq(circumcisionPackages.id, pkg.id));
+            remainingPkgIds.add(pkg.id);
+            remainingPkgNames.add((pkg.name || '').trim().toLowerCase());
+          }
+        }
+      }
+
+      const allMethods = await db.select().from(circumcisionMethods);
+      const targetMethods = allMethods.filter(m => removedNames.includes((m.name || '').trim().toLowerCase()));
+      for (const method of targetMethods) {
+        const mNameLower = (method.name || '').trim().toLowerCase();
+        if (remainingPkgIds.has(method.id) || remainingPkgNames.has(mNameLower)) {
+          await db.update(circumcisionMethods).set({ isDeleted: true, isActive: false }).where(eq(circumcisionMethods.id, method.id));
+        } else {
+          try {
+            await db.delete(circumcisionMethods).where(eq(circumcisionMethods.id, method.id));
+          } catch {
+            await db.update(circumcisionMethods).set({ isDeleted: true, isActive: false }).where(eq(circumcisionMethods.id, method.id));
+          }
+        }
+      }
+    } catch (cleanupErr: any) {
+      console.warn('Notice cleaning up legacy default packages:', cleanupErr?.message || cleanupErr);
     }
   } catch (err) {
     console.error('Seed error:', err);
@@ -2750,7 +2777,10 @@ app.post('/api/categories', requireAuth, async (req: AuthRequest, res) => {
 // Master: Circumcision Packages & Prices
 app.get('/api/packages', async (req, res) => {
   try {
-    const pkgs = await db.select().from(circumcisionPackages).orderBy(circumcisionPackages.id);
+    const includeInactive = req.query.includeInactive === 'true';
+    const pkgs = includeInactive
+      ? await db.select().from(circumcisionPackages).orderBy(circumcisionPackages.id)
+      : await db.select().from(circumcisionPackages).where(eq(circumcisionPackages.isActive, true)).orderBy(circumcisionPackages.id);
     const prices = await db.select().from(packagePrices).where(eq(packagePrices.isActive, true));
     
     const enriched = pkgs.map(pkg => ({
@@ -3509,6 +3539,7 @@ app.get('/api/package-items', async (req, res) => {
     .innerJoin(circumcisionPackages, eq(packageIncludedItems.packageId, circumcisionPackages.id))
     .leftJoin(patientCategories, eq(packageIncludedItems.patientCategoryId, patientCategories.id))
     .innerJoin(products, eq(packageIncludedItems.productId, products.id))
+    .where(eq(circumcisionPackages.isActive, true))
     .orderBy(packageIncludedItems.packageId, packageIncludedItems.patientCategoryId);
 
     res.json(list);
@@ -6219,16 +6250,18 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
 
         // Tentukan paket khitan sesuai metode yang dipilih
         let pkgId = plannedPackageId ? Number(plannedPackageId) : null;
-        const methodStr = plannedMethodType || 'Klem Nano Sealer';
+        const methodStr = plannedMethodType || 'Metode Glans Pro Bipolar Pensealer';
         if (!pkgId) {
-          const firstWord = methodStr ? methodStr.split(' ')[0] : 'Klem';
+          const firstWord = methodStr ? methodStr.split(' ')[0] : 'Glans';
           const matchedPkg = await db.select().from(circumcisionPackages)
-            .where(ilike(circumcisionPackages.name, `%${firstWord}%`))
+            .where(and(eq(circumcisionPackages.isActive, true), ilike(circumcisionPackages.name, `%${firstWord}%`)))
             .limit(1);
           if (matchedPkg.length > 0) {
             pkgId = matchedPkg[0].id;
           } else {
-            const firstPkg = await db.select().from(circumcisionPackages).limit(1);
+            const firstPkg = await db.select().from(circumcisionPackages)
+              .where(eq(circumcisionPackages.isActive, true))
+              .limit(1);
             pkgId = firstPkg[0]?.id || 1;
           }
         }
@@ -7159,7 +7192,7 @@ app.post('/api/bookings', requireAuth, async (req: AuthRequest, res) => {
         doctorId,
         bookingDate,
         bookingTime,
-        methodType: methodType || 'Klem Nano Sealer',
+        methodType: methodType || 'Metode Glans Pro Bipolar Pensealer',
         anesthesiaType: anesthesiaType || 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)',
         packagePriceSnapshot: packagePrice,
         discountAmount: discount,
@@ -7426,7 +7459,7 @@ app.post(['/api/bookings/:id/checkin', '/api/bookings/:id/check-in'], requireAut
         procedureDate: todayStr,
         procedureTime: booking.bookingTime,
         status: 'WAITING',
-        methodType: booking.methodType || 'Klem Nano Sealer',
+        methodType: booking.methodType || 'Metode Glans Pro Bipolar Pensealer',
         anesthesiaType: booking.anesthesiaType || 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)',
         branchCode: targetBranch,
       });

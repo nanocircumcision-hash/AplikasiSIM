@@ -185,7 +185,7 @@ export const bookings = pgTable('bookings', {
   doctorId: integer('doctor_id').references(() => doctors.id).notNull(),
   bookingDate: text('booking_date').notNull(), // YYYY-MM-DD
   bookingTime: text('booking_time').notNull(), // HH:mm
-  methodType: text('method_type').default('Klem Nano Sealer'),
+  methodType: text('method_type').default('Metode Glans Pro Bipolar Pensealer'),
   anesthesiaType: text('anesthesia_type').default('Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)'),
   packagePriceSnapshot: integer('package_price_snapshot').notNull(),
   discountAmount: integer('discount_amount').notNull().default(0),
@@ -237,7 +237,7 @@ export const circumcisionProcedures = pgTable('circumcision_procedures', {
   assistantStaffName: text('assistant_staff_name'),
   procedureDate: text('procedure_date').notNull(),
   procedureTime: text('procedure_time').notNull(),
-  methodType: text('method_type').notNull().default('Klem Nano Sealer'), // e.g. Klem, Laser CO2, Sealer, Super Ring, Konvensional
+  methodType: text('method_type').notNull().default('Metode Glans Pro Bipolar Pensealer'), // e.g. Glans Pro Bipolar Pensealer, Nano Klemp, Laser CO2, Konvensional
   anesthesiaType: text('anesthesia_type').default('Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)'), // FNI | Kombinasi | dll
   preCondition: text('pre_condition'),
   procedureNotes: text('procedure_notes'),

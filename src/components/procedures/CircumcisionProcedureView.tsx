@@ -122,7 +122,7 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
       guardianPhone: currentPt?.guardianPhone || selectedProc.guardianPhone || '',
       guardianRelationship: currentPt?.guardianRelationship || 'Ayah Kandung',
       plannedDoctorId: selectedProc.doctorId || (doctors[0]?.id ?? 0),
-      plannedMethodType: formData.methodType || selectedProc.methodType || 'Klem Nano Sealer',
+      plannedMethodType: formData.methodType || selectedProc.methodType || packages[0]?.name || 'Metode Glans Pro Bipolar Pensealer',
       plannedPackageCategory: selectedProc.categoryCode || 'REGULER',
       plannedPackageId: matchedPkg?.id || (packages[0]?.id ?? 1),
       plannedAnesthesiaType: formData.anesthesiaType || selectedProc.anesthesiaType || ANESTHESIA_OPTIONS[0].name,

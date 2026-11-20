@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useClinic } from '../../context/ClinicContext';
 import { 
   Calendar, Clock, UserCheck, AlertTriangle, Search, Filter, Plus, 
@@ -105,6 +105,14 @@ export const CircumcisionBookingView: React.FC = () => {
   const [patientId, setPatientId] = useState<number>(patients[0]?.id || 1);
   const [patientCategoryId, setPatientCategoryId] = useState<number>(categories[0]?.id || 1);
   const [packageId, setPackageId] = useState<number>(packages[0]?.id || 1);
+
+  useEffect(() => {
+    if (packages && packages.length > 0) {
+      if (!packages.some((p) => p.id === Number(packageId))) {
+        setPackageId(packages[0].id);
+      }
+    }
+  }, [packages, packageId]);
   const [anesthesiaType, setAnesthesiaType] = useState<string>('Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)');
   const [doctorId, setDoctorId] = useState<number>(doctors[0]?.id || 1);
   const [bookingDate, setBookingDate] = useState<string>(todayStr);

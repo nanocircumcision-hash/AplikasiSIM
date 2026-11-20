@@ -344,7 +344,7 @@ export const ExpenseListView: React.FC = () => {
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Pembelian 50 pcs Klem Nano Sealer Steril"
+                  placeholder="e.g. Pembelian 50 pcs Nano Klemp Steril"
                   className="w-full py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
                 />
               </div>

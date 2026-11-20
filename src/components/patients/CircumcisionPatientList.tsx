@@ -104,8 +104,8 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
     motherName: '',
     // Core Layanan Khitan yang Terhubung
     plannedPackageCategory: 'REG',
-    plannedPackageId: 1,
-    plannedMethodType: 'Glans Pro Bipolar Pen Sealer',
+    plannedPackageId: packages[0]?.id || 1,
+    plannedMethodType: packages[0]?.name || 'Metode Glans Pro Bipolar Pensealer',
     plannedPackagePrice: 1800000,
     discountAmount: 0,
     dpAmount: 0,
@@ -129,6 +129,20 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
       }
     }
   }, [guardians, selectedGuardianId]);
+
+  React.useEffect(() => {
+    if (packages && packages.length > 0) {
+      setFormData((prev) => {
+        const currentExists = packages.some((p) => p.id === Number(prev.plannedPackageId));
+        if (currentExists) return prev;
+        return {
+          ...prev,
+          plannedPackageId: packages[0].id,
+          plannedMethodType: packages[0].name,
+        };
+      });
+    }
+  }, [packages]);
   const [showAutoFillBox, setShowAutoFillBox] = useState(true);
   const [autoFillText, setAutoFillText] = useState('');
   const [autoFillSuccessMessage, setAutoFillSuccessMessage] = useState<string | null>(null);
@@ -585,7 +599,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
     if (formData.createBookingAuto && formData.plannedProcedureDate) {
       payload.plannedProcedureDate = formData.plannedProcedureDate;
       payload.plannedProcedureTime = formData.plannedProcedureTime || '08:00';
-      payload.plannedPackageId = Number(formData.plannedPackageId) || 1;
+      payload.plannedPackageId = Number(formData.plannedPackageId) || packages[0]?.id || 1;
       payload.plannedMethodType = formData.plannedMethodType;
       payload.plannedAnesthesiaType = formData.plannedAnesthesiaType;
       payload.plannedPackageCategory = formData.plannedPackageCategory;
