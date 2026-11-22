@@ -857,7 +857,32 @@ export const UserManagementView: React.FC = () => {
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             {categoryMenus.map((menu) => {
                               const isChecked = selectedPermissions.includes(menu.id);
-                              const isSensitiveRestricted = menu.id === 'view_revenue_profit' || menu.id === 'stock_reduction';
+                              const isProductActionPerm =
+                                menu.id === 'products.create' ||
+                                menu.id === 'products.edit' ||
+                                menu.id === 'products.edit_price' ||
+                                menu.id === 'products.update_stock' ||
+                                menu.id === 'products.delete';
+                              const isSensitiveRestricted =
+                                menu.id === 'view_revenue_profit' ||
+                                menu.id === 'stock_reduction' ||
+                                menu.id === 'products.edit_price' ||
+                                menu.id === 'products.delete';
+                              const badgeLabel =
+                                menu.id === 'stock_reduction'
+                                  ? 'Kurangi Stok'
+                                  : menu.id === 'products.edit_price'
+                                  ? 'Atur Harga Produk'
+                                  : menu.id === 'products.delete'
+                                  ? 'Hapus Produk'
+                                  : menu.id === 'products.edit'
+                                  ? 'Edit Nama & Info'
+                                  : menu.id === 'products.create'
+                                  ? 'Tambah Produk'
+                                  : menu.id === 'products.update_stock'
+                                  ? 'Update Stok'
+                                  : 'Akses Sensitif';
+
                               return (
                                 <div
                                   key={menu.id}
@@ -888,9 +913,13 @@ export const UserManagementView: React.FC = () => {
                                       }`}
                                     >
                                       <span>{menu.label}</span>
-                                      {isSensitiveRestricted && (
-                                        <span className="px-1.5 py-0.2 rounded text-[9px] font-black uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-300">
-                                          {menu.id === 'stock_reduction' ? 'Izin Khusus Kurangi Stok' : 'Khusus Owner / Izin Terbatas'}
+                                      {(isSensitiveRestricted || isProductActionPerm) && (
+                                        <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase tracking-wider border ${
+                                          isSensitiveRestricted
+                                            ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                            : 'bg-sky-100 text-sky-800 border-sky-200'
+                                        }`}>
+                                          {badgeLabel}
                                         </span>
                                       )}
                                     </div>

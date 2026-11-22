@@ -1566,7 +1566,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
             <div className="text-[10px] uppercase font-bold text-slate-500">Dibuat Oleh (Finance):</div>
             <div className="h-16"></div>
             <div className="font-bold border-t border-slate-400 inline-block min-w-[160px] pt-1">
-              ( {currentUser?.name || 'Bendahara Klinik'} )
+              ( {currentUser?.fullName || currentUser?.name || currentUser?.username || 'Bendahara Klinik'} )
             </div>
           </div>
         </div>

@@ -41,9 +41,11 @@ export interface Branch {
 
 export interface User {
   id: string | number;
+  dbId?: number;
   uid?: string;
   username: string;
   fullName: string;
+  name?: string;
   role: UserRole;
   email: string;
   phone?: string;

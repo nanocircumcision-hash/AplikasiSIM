@@ -94,10 +94,11 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
             : 'Bangkalan');
 
   const cashierName =
-    data.cashierName ||
     currentUser?.fullName ||
     currentUser?.name ||
     currentUser?.username ||
+    currentUser?.email ||
+    data.cashierName ||
     'Kasir / Admin';
 
   const formatRupiah = (val: number) =>
@@ -665,10 +666,7 @@ export const DpReceiptPrintModal: React.FC<DpReceiptPrintModalProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="text-[11px] font-medium text-slate-600">
-              Menampilkan kasir bertugas: <strong className="text-slate-900">{cashierName}</strong>
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"

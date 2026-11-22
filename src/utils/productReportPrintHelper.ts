@@ -1,4 +1,5 @@
 // Helper for printing and generating HTML reports for Product Stock Outflows / Expenditure
+import { canViewRevenueAndProfit } from './permissionUtils';
 
 export interface ProductReportPrintItem {
   productId: string;
@@ -124,6 +125,10 @@ export const generateProductReportHtml = ({
   const userName =
     currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin Logistik';
 
+  const canSeeFinancials = canViewRevenueAndProfit(currentUser);
+  const formatMoneyPrint = (val: number) =>
+    canSeeFinancials ? formatRupiahPrint(val) : 'Rp •••••••• (Terkunci)';
+
   const marginPct =
     summary.totalRevenueAddons > 0
       ? Math.round((summary.totalGrossProfitAddons / summary.totalRevenueAddons) * 100)
@@ -147,12 +152,12 @@ export const generateProductReportHtml = ({
       <td style="text-align: center; font-weight: bold; color: #0284c7;">${it.qtyAddon}</td>
       <td style="text-align: center; color: #92400e;">${it.qtyManualOut || 0}</td>
       <td style="text-align: center; font-weight: bold; background: #f1f5f9;">${it.qtyTotal}</td>
-      <td style="text-align: right;">${formatRupiahPrint(it.costPrice)}</td>
+      <td style="text-align: right;">${canSeeFinancials ? formatRupiahPrint(it.costPrice) : '••••'}</td>
       <td style="text-align: right;">${it.sellPrice > 0 ? formatRupiahPrint(it.sellPrice) : '-'}</td>
-      <td style="text-align: right; font-weight: bold; color: #0369a1;">${formatRupiahPrint(it.totalRevenue)}</td>
-      <td style="text-align: right;">${formatRupiahPrint(it.totalCost)}</td>
+      <td style="text-align: right; font-weight: bold; color: #0369a1;">${canSeeFinancials ? formatRupiahPrint(it.totalRevenue) : '••••'}</td>
+      <td style="text-align: right;">${canSeeFinancials ? formatRupiahPrint(it.totalCost) : '••••'}</td>
       <td style="text-align: right; font-weight: bold; color: ${it.estimatedProfit > 0 ? '#15803d' : '#334155'};">
-        ${formatRupiahPrint(it.estimatedProfit)}
+        ${canSeeFinancials ? formatRupiahPrint(it.estimatedProfit) : '••••'}
       </td>
     </tr>
   `;
@@ -441,20 +446,20 @@ export const generateProductReportHtml = ({
     </div>
     <div>
       <div class="kpi-title">Omzet Penjualan Add-on</div>
-      <div class="kpi-value">${formatRupiahPrint(summary.totalRevenueAddons)}</div>
+      <div class="kpi-value">${formatMoneyPrint(summary.totalRevenueAddons)}</div>
       <div class="kpi-sub">Dari ${summary.totalQtyAddon} unit produk add-on</div>
     </div>
     <div>
       <div class="kpi-title">Total Beban HPP Modal</div>
-      <div class="kpi-value">${formatRupiahPrint(summary.totalProductHpp)}</div>
+      <div class="kpi-value">${formatMoneyPrint(summary.totalProductHpp)}</div>
       <div class="kpi-sub">Beban modal keluar</div>
     </div>
     <div>
       <div class="kpi-title">Laba Kotor Add-on</div>
       <div class="kpi-value" style="color: ${summary.totalGrossProfitAddons >= 0 ? '#15803d' : '#b91c1c'};">
-        ${formatRupiahPrint(summary.totalGrossProfitAddons)}
+        ${formatMoneyPrint(summary.totalGrossProfitAddons)}
       </div>
-      <div class="kpi-sub">Margin Kotor: ${marginPct}%</div>
+      <div class="kpi-sub">Margin Kotor: ${canSeeFinancials ? `${marginPct}%` : '••%'}</div>
     </div>
   </div>
 
@@ -494,10 +499,10 @@ export const generateProductReportHtml = ({
         <td style="text-align: center;">${summary.totalQtyManualOut || 0}</td>
         <td style="text-align: center; font-weight: 900; background: #cbd5e1;">${summary.totalQtyDisbursed}</td>
         <td colspan="2"></td>
-        <td style="text-align: right; color: #0369a1;">${formatRupiahPrint(summary.totalRevenueAddons)}</td>
-        <td style="text-align: right;">${formatRupiahPrint(summary.totalProductHpp)}</td>
+        <td style="text-align: right; color: #0369a1;">${formatMoneyPrint(summary.totalRevenueAddons)}</td>
+        <td style="text-align: right;">${formatMoneyPrint(summary.totalProductHpp)}</td>
         <td style="text-align: right; color: ${summary.totalGrossProfitAddons >= 0 ? '#15803d' : '#b91c1c'};">
-          ${formatRupiahPrint(summary.totalGrossProfitAddons)}
+          ${formatMoneyPrint(summary.totalGrossProfitAddons)}
         </td>
       </tr>
     </tfoot>

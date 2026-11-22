@@ -11,6 +11,7 @@ import {
   FileText,
   DollarSign,
   TrendingUp,
+  Download,
 } from 'lucide-react';
 import { NanoMasterLogo } from '../common/PrintIcons';
 import { formatRupiah, formatDateIndo } from '../../utils/helpers';
@@ -19,6 +20,9 @@ import {
   executeIframePrint,
   openReportInNewTab,
 } from '../../utils/productReportPrintHelper';
+import { downloadElementAsPdf } from '../../utils/pdfHelper';
+import { downloadCsv, CsvCell } from '../../utils/csvHelper';
+import { canViewRevenueAndProfit } from '../../utils/permissionUtils';
 
 export interface ProductReportPrintItem {
   productId: number;
@@ -129,8 +133,12 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
   initialScope = 'ALL',
 }) => {
   const [scope, setScope] = useState<'ALL' | 'REKAP' | 'TRANSAKSI'>(initialScope);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   if (!isOpen || !reportData) return null;
+
+  const canSeeFinancials = canViewRevenueAndProfit(currentUser as any);
+  const formatMoney = (val: number) => (canSeeFinancials ? formatRupiah(val) : 'Rp •••••••• (Terkunci)');
 
   const { summary, items, transactions, period } = reportData;
   const clinicName = settings?.clinicName || 'NANO CIRCUMCISION CLINIC';
@@ -184,9 +192,26 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
     openReportInNewTab(html);
   };
 
+  const handleDownloadModalPdf = async () => {
+    try {
+      setIsDownloadingPdf(true);
+      const periodSlug = periodLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+      await downloadElementAsPdf('product-report-print-container', {
+        filename: `Laporan_Pengeluaran_Stok_${scope}_${periodSlug}.pdf`,
+        margin: [8, 8, 8, 8],
+        format: 'a4',
+        orientation: 'landscape',
+        scale: 2,
+      });
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
   // CSV Export for Excel
   const handleExportCsv = () => {
-    const rows: string[][] = [];
+    const rows: CsvCell[][] = [];
+    const maskVal = (val: number): CsvCell => (canSeeFinancials ? val : 'Terkunci (Khusus Owner)');
 
     rows.push(['KLINIK', clinicName]);
     rows.push(['LAPORAN', 'LAPORAN PENJUALAN & PENGELUARAN STOK BARANG']);
@@ -198,13 +223,13 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
     rows.push([]);
 
     rows.push(['RINGKASAN INDIKATOR PENJUALAN STOK']);
-    rows.push(['Total Fisik Keluar (Unit)', String(summary.totalQtyDisbursed)]);
-    rows.push(['Qty Included Paket (Unit)', String(summary.totalQtyIncluded)]);
-    rows.push(['Qty Add-on Berbayar (Unit)', String(summary.totalQtyAddon)]);
-    rows.push(['Total Omzet Penjualan Add-on (Rp)', String(summary.totalRevenueAddons)]);
-    rows.push(['Total Beban Modal HPP (Rp)', String(summary.totalProductHpp)]);
-    rows.push(['Total Laba Kotor Add-on (Rp)', String(summary.totalGrossProfitAddons)]);
-    rows.push(['Margin Laba Kotor Add-on (%)', `${marginPct}%`]);
+    rows.push(['Total Fisik Keluar (Unit)', summary.totalQtyDisbursed]);
+    rows.push(['Qty Included Paket (Unit)', summary.totalQtyIncluded]);
+    rows.push(['Qty Add-on Berbayar (Unit)', summary.totalQtyAddon]);
+    rows.push(['Total Omzet Penjualan Add-on (Rp)', maskVal(summary.totalRevenueAddons)]);
+    rows.push(['Total Beban Modal HPP (Rp)', maskVal(summary.totalProductHpp)]);
+    rows.push(['Total Laba Kotor Add-on (Rp)', maskVal(summary.totalGrossProfitAddons)]);
+    rows.push(['Margin Laba Kotor Add-on (%)', canSeeFinancials ? `${marginPct}%` : 'Terkunci (Khusus Owner)']);
     rows.push([]);
 
     if (scope === 'ALL' || scope === 'REKAP') {
@@ -230,21 +255,21 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
       items.forEach((item, idx) => {
         const celanaSize = getCelanaSize(item);
         rows.push([
-          String(idx + 1),
+          idx + 1,
           item.productSku,
           item.productName,
           celanaSize ? `Ukuran ${celanaSize}` : '-',
           item.category,
           item.unit,
-          String(item.currentStock),
-          String(item.qtyIncluded),
-          String(item.qtyAddon),
-          String(item.qtyTotal),
-          String(item.costPrice),
-          String(item.sellPrice),
-          String(item.totalRevenue),
-          String(item.totalCost),
-          String(item.estimatedProfit),
+          item.currentStock,
+          item.qtyIncluded,
+          item.qtyAddon,
+          item.qtyTotal,
+          maskVal(item.costPrice),
+          item.sellPrice,
+          maskVal(item.totalRevenue),
+          maskVal(item.totalCost),
+          maskVal(item.estimatedProfit),
         ]);
       });
       rows.push([]);
@@ -277,7 +302,7 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
       transactions.forEach((txn, idx) => {
         const celanaSize = getCelanaSize(txn);
         rows.push([
-          String(idx + 1),
+          idx + 1,
           txn.date,
           txn.bookingNumber,
           txn.invoiceNumber,
@@ -294,41 +319,17 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
             : txn.itemType === 'MANUAL_OUT'
             ? 'Mutasi Operasional Keluar'
             : 'Included Paket Sunat',
-          String(txn.quantity),
+          txn.quantity,
           txn.unit,
-          String(txn.sellPrice),
-          String(txn.discountAmount || 0),
-          String(txn.totalAmount),
+          txn.sellPrice,
+          txn.discountAmount || 0,
+          maskVal(txn.totalAmount),
           txn.isStockDeducted ? 'Terpotong Otomatis' : 'Belum Terpotong',
         ]);
       });
     }
 
-    const csvContent =
-      '\uFEFF' +
-      rows
-        .map((row) =>
-          row
-            .map((val) => {
-              const str = String(val ?? '');
-              if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-                return `"${str.replace(/"/g, '""')}"`;
-              }
-              return str;
-            })
-            .join(',')
-        )
-        .join('\r\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Laporan_Pengeluaran_Stok_${period.startDate || 'semua'}_${period.endDate || 'semua'}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(`Laporan_Pengeluaran_Stok_${period.startDate || 'semua'}_${period.endDate || 'semua'}.csv`, rows);
   };
 
   // Generate standalone HTML string
@@ -829,6 +830,18 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
 
             <button
               type="button"
+              id="btn-modal-download-pdf"
+              disabled={isDownloadingPdf}
+              onClick={handleDownloadModalPdf}
+              className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 disabled:opacity-50"
+              title="Unduh langsung laporan sebagai berkas file PDF"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isDownloadingPdf ? 'Mengunduh...' : 'Unduh PDF'}</span>
+            </button>
+
+            <button
+              type="button"
               id="btn-modal-export-csv"
               onClick={handleExportCsv}
               className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all active:scale-95"
@@ -938,23 +951,23 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
               <div>
                 <div className="text-[9px] font-bold uppercase text-slate-500">Omzet Penjualan Add-on</div>
                 <div className="text-sm font-black text-sky-950 mt-0.5">
-                  {formatRupiah(summary.totalRevenueAddons)}
+                  {formatMoney(summary.totalRevenueAddons)}
                 </div>
                 <div className="text-[9px] text-slate-500">Dari {summary.totalQtyAddon} unit produk</div>
               </div>
               <div>
                 <div className="text-[9px] font-bold uppercase text-slate-500">Total HPP Modal Barang</div>
                 <div className="text-sm font-black text-slate-900 mt-0.5">
-                  {formatRupiah(summary.totalProductHpp)}
+                  {formatMoney(summary.totalProductHpp)}
                 </div>
                 <div className="text-[9px] text-slate-500">Beban modal keluar</div>
               </div>
               <div>
                 <div className="text-[9px] font-bold uppercase text-slate-500">Laba Kotor Add-on</div>
                 <div className="text-sm font-black text-emerald-950 mt-0.5">
-                  {formatRupiah(summary.totalGrossProfitAddons)}
+                  {formatMoney(summary.totalGrossProfitAddons)}
                 </div>
-                <div className="text-[9px] text-emerald-800 font-bold">Margin: {marginPct}%</div>
+                <div className="text-[9px] text-emerald-800 font-bold">Margin: {canSeeFinancials ? `${marginPct}%` : '••%'}</div>
               </div>
             </div>
 
@@ -1031,19 +1044,19 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
                               {it.qtyTotal}
                             </td>
                             <td className="py-1 px-2 text-right border-r border-slate-200 font-mono text-slate-600">
-                              {formatRupiah(it.costPrice)}
+                              {canSeeFinancials ? formatRupiah(it.costPrice) : '••••'}
                             </td>
                             <td className="py-1 px-2 text-right border-r border-slate-200 font-mono text-slate-600">
                               {it.sellPrice > 0 ? formatRupiah(it.sellPrice) : '-'}
                             </td>
                             <td className="py-1 px-2.5 text-right border-r border-slate-200 font-mono font-bold text-sky-950">
-                              {it.totalRevenue > 0 ? formatRupiah(it.totalRevenue) : 'Rp 0'}
+                              {canSeeFinancials ? (it.totalRevenue > 0 ? formatRupiah(it.totalRevenue) : 'Rp 0') : '••••'}
                             </td>
                             <td className="py-1 px-2 text-right border-r border-slate-200 font-mono text-slate-700">
-                              {formatRupiah(it.totalCost)}
+                              {canSeeFinancials ? formatRupiah(it.totalCost) : '••••'}
                             </td>
                             <td className="py-1 px-2.5 text-right font-mono font-bold text-emerald-900">
-                              {it.estimatedProfit > 0 ? formatRupiah(it.estimatedProfit) : 'Rp 0'}
+                              {canSeeFinancials ? (it.estimatedProfit > 0 ? formatRupiah(it.estimatedProfit) : 'Rp 0') : '••••'}
                             </td>
                           </tr>
                         ))
@@ -1065,13 +1078,13 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
                         </td>
                         <td colSpan={2} className="border-r border-slate-300"></td>
                         <td className="py-1.5 px-2.5 text-right border-r border-slate-300 font-mono text-sky-950">
-                          {formatRupiah(summary.totalRevenueAddons)}
+                          {formatMoney(summary.totalRevenueAddons)}
                         </td>
                         <td className="py-1.5 px-2 text-right border-r border-slate-300 font-mono">
-                          {formatRupiah(summary.totalProductHpp)}
+                          {formatMoney(summary.totalProductHpp)}
                         </td>
                         <td className="py-1.5 px-2.5 text-right font-mono text-emerald-950">
-                          {formatRupiah(summary.totalGrossProfitAddons)}
+                          {formatMoney(summary.totalGrossProfitAddons)}
                         </td>
                       </tr>
                     </tfoot>

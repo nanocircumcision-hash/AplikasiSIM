@@ -5,11 +5,12 @@ import {
   Calendar, ShieldCheck, Stethoscope, PieChart, ShoppingBag, 
   Package, RefreshCw, Layers, CheckCircle2, ExternalLink,
   CreditCard, Users, Building, Wallet, ArrowRight, Activity, Box, Download,
-  Lock, Eye, EyeOff, AlertTriangle, FileText, CheckSquare, Clock
+  Lock, Eye, EyeOff, AlertTriangle, FileText, CheckSquare, Clock, FileSpreadsheet
 } from 'lucide-react';
 import { NanoMasterLogo, PrintReportIcon } from '../common/PrintIcons';
 import { printElementById, openElementInNewTab } from '../../utils/universalPrintHelper';
 import { downloadElementAsPdf } from '../../utils/pdfHelper';
+import { downloadCsv, CsvCell } from '../../utils/csvHelper';
 import { canViewRevenueAndProfit } from '../../utils/permissionUtils';
 
 interface ProfitLossResponse {
@@ -351,32 +352,61 @@ export const FinancialReportView: React.FC = () => {
     return `${formatIndoDate(startDate)} s/d ${formatIndoDate(endDate)}`;
   };
 
+  const getSelectedBranchLabel = () => {
+    if (!selectedBranch || selectedBranch === 'ALL') {
+      return 'Semua Cabang (Konsolidasi)';
+    }
+    const found = branches.find((b) => b.code === selectedBranch);
+    return found ? `${found.name} (${found.code})` : selectedBranch;
+  };
+
+  const getActivePrintDocumentId = () => {
+    if (activeTab === 'PROCEDURES') return 'procedures-report-print-document';
+    if (activeTab === 'PRODUCTS') return 'products-report-print-document';
+    return 'financial-report-print-document';
+  };
+
+  const getReportDocumentTitle = () => {
+    if (activeTab === 'PROCEDURES') return `Laporan Tindakan Medis Khitan - ${getPeriodLabel()}`;
+    if (activeTab === 'PRODUCTS') return `Laporan Penjualan Obat & Stok - ${getPeriodLabel()}`;
+    return `Laporan Keuangan & Laba Rugi - ${getPeriodLabel()}`;
+  };
+
   const handlePrintReport = () => {
-    printElementById('financial-report-print-document', {
-      title: `Laporan Keuangan & Laba Rugi - ${getPeriodLabel()}`,
-      paperSize: 'A4',
-      clinicName: settings?.clinicName || 'Nano Circumcision Clinic'
+    printElementById(getActivePrintDocumentId(), {
+      title: getReportDocumentTitle(),
+      paperSize: activeTab === 'FINANCIAL' ? 'A4' : 'A4-Landscape',
+      clinicName: settings?.clinicName || 'Nano Circumcision Clinic',
     });
   };
 
   const handleOpenReportNewTab = () => {
-    openElementInNewTab('financial-report-print-document', {
-      title: `Laporan Keuangan & Laba Rugi - ${getPeriodLabel()}`,
-      paperSize: 'A4',
-      clinicName: settings?.clinicName || 'Nano Circumcision Clinic'
+    openElementInNewTab(getActivePrintDocumentId(), {
+      title: getReportDocumentTitle(),
+      paperSize: activeTab === 'FINANCIAL' ? 'A4' : 'A4-Landscape',
+      clinicName: settings?.clinicName || 'Nano Circumcision Clinic',
     });
   };
 
   const handleDownloadFinancialPdf = async () => {
     try {
       setIsDownloadingPdf(true);
-      showToast('Menyiapkan berkas PDF Laporan Keuangan...', 'info');
-      const filename = `Laporan_${activeTab}_${getPeriodLabel().replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
-      const res = await downloadElementAsPdf('financial-report-print-document', {
+      showToast('Menyiapkan berkas PDF laporan...', 'info');
+      const tabSlug =
+        activeTab === 'FINANCIAL'
+          ? 'LabaRugi_Keuangan'
+          : activeTab === 'PROCEDURES'
+          ? 'Tindakan_Medis'
+          : 'Pengeluaran_Obat_Stok';
+      const periodSlug = getPeriodLabel().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+      const filename = `Laporan_${tabSlug}_${selectedBranch || 'ALL'}_${periodSlug}.pdf`;
+      const isWideTable = activeTab === 'PROCEDURES' || activeTab === 'PRODUCTS';
+      const res = await downloadElementAsPdf(getActivePrintDocumentId(), {
         filename,
         margin: [8, 8, 8, 8],
         format: 'a4',
-        orientation: 'portrait',
+        orientation: isWideTable ? 'landscape' : 'portrait',
+        scale: 2,
       });
       if (res.success) {
         showToast('Laporan berhasil diunduh dalam format PDF!', 'success');
@@ -387,6 +417,196 @@ export const FinancialReportView: React.FC = () => {
       showToast('Gagal mengunduh PDF: ' + (err.message || String(err)), 'error');
     } finally {
       setIsDownloadingPdf(false);
+    }
+  };
+
+  const handleExportFinancialCsv = () => {
+    const clinicName = settings?.clinicName || 'NANO CIRCUMCISION CLINIC';
+    const userName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
+    const exportedAt = new Date().toLocaleString('id-ID');
+    const branchLabel = getSelectedBranchLabel();
+    const periodLabel = getPeriodLabel();
+    const periodSlug = periodLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const maskVal = (val: number): CsvCell => (canSeeFinancials ? val : 'Terkunci (Khusus Owner)');
+
+    const rows: CsvCell[][] = [
+      ['KLINIK', clinicName],
+      ['CABANG', branchLabel],
+      ['PERIODE', periodLabel],
+      ['PETUGAS EKSPOR', userName],
+      ['WAKTU EKSPOR', exportedAt],
+    ];
+
+    let filename = `Laporan_Keuangan_${selectedBranch || 'ALL'}_${periodSlug}.csv`;
+
+    if (activeTab === 'FINANCIAL') {
+      if (!reportData) {
+        showToast('Data laporan laba rugi belum dimuat.', 'info');
+        return;
+      }
+      const marginPct = canSeeFinancials && totalRev > 0 ? `${Math.round((netProfit / totalRev) * 100)}%` : 'Terkunci';
+
+      rows.push(['JENIS LAPORAN', 'Rekap Laba Rugi & Keuangan Operasional']);
+      rows.push([]);
+      rows.push(['RINGKASAN LABA RUGI OPERASIONAL', 'NOMINAL (RP)']);
+      rows.push(['1. PENERIMAAN / OMZET KAS MASUK', '']);
+      rows.push(['Pelunasan & Kas Masuk Paket Khitan', maskVal(circumcisionRev)]);
+      rows.push(['Penjualan Produk & Obat Tambahan (Add-on)', maskVal(productsRev)]);
+      rows.push(['Pendapatan Lainnya', maskVal(reportData?.revenue?.other ?? 0)]);
+      rows.push(['TOTAL OMZET KAS MASUK', maskVal(totalRev)]);
+      rows.push([]);
+
+      if (paymentMethods && canSeeFinancials) {
+        rows.push(['RINCIAN JALUR PENERIMAAN PEMBAYARAN', 'NOMINAL (RP)']);
+        rows.push(['Tunai Kasir (CASH)', paymentMethods.cash || 0]);
+        rows.push(['Transfer Bank', paymentMethods.transfer || 0]);
+        rows.push(['QRIS', paymentMethods.qris || 0]);
+        rows.push(['Kartu Debit / EDC', paymentMethods.debit || 0]);
+        rows.push(['Metode Lainnya', paymentMethods.other || 0]);
+        rows.push([]);
+      }
+
+      rows.push(['2. HARGA POKOK PENJUALAN (HPP LOGISTIK)', 'NOMINAL (RP)']);
+      rows.push(['HPP Paket Include Khitan', maskVal(reportData?.cogs?.includedProductHpp || 0)]);
+      rows.push(['HPP Produk / Obat Tambahan Add-on', maskVal(reportData?.cogs?.addonProductHpp || 0)]);
+      rows.push(['TOTAL BEBAN HPP ALKES & OBAT', maskVal(cogsHpp)]);
+      rows.push([]);
+
+      rows.push(['3. BEBAN JASA MEDIS, GAJI & OPERASIONAL', 'NOMINAL (RP)']);
+      rows.push(['Komisi / Fee Dokter Khitan', maskVal(doctorFees)]);
+      rows.push(['Fee Karyawan / Asisten Medis Khitan', maskVal(employeeFees)]);
+      rows.push(['Gaji Pokok & Payroll Karyawan', maskVal(salaries)]);
+      rows.push(['Total Beban Operasional Klinik', maskVal(totalOperating)]);
+      Object.entries(operatingExpensesMap).forEach(([category, amount]) => {
+        rows.push([`  - Operasional: ${category}`, maskVal(Number(amount || 0))]);
+      });
+      rows.push(['TOTAL BEBAN MEDIS, GAJI & OPERASIONAL', maskVal(doctorFees + employeeFees + salaries + totalOperating)]);
+      rows.push(['TOTAL SELURUH BEBAN & HPP', maskVal(totalBeban)]);
+      rows.push([]);
+
+      rows.push(['4. LABA BERSIH & VALUASI ASET STOK', 'NILAI']);
+      rows.push(['LABA BERSIH OPERASIONAL KLINIK (RP)', maskVal(netProfit)]);
+      rows.push(['Margin Laba Bersih (%)', marginPct]);
+      rows.push(['Tindakan Khitan Selesai', reportData?.summary?.completedProceduresCount ?? 0]);
+      rows.push(['Total Jumlah SKU Produk', totalProductsCount]);
+      rows.push(['Total Fisik Unit Stok Saat Ini', totalPhysicalUnits]);
+      rows.push(['Valuasi Aset Modal Stok Saat Ini (Rp)', maskVal(totalStockAsset)]);
+    } else if (activeTab === 'PROCEDURES') {
+      if (!proceduresData || proceduresData.procedures.length === 0) {
+        showToast('Tidak ada data tindakan medis pada periode terpilih untuk diekspor.', 'info');
+        return;
+      }
+      filename = `Laporan_Tindakan_Medis_${selectedBranch || 'ALL'}_${periodSlug}.csv`;
+      rows.push(['JENIS LAPORAN', 'Laporan Prosedur Tindakan Medis Khitan']);
+      rows.push([]);
+      rows.push(['RINGKASAN TINDAKAN MEDIS', 'NILAI']);
+      rows.push(['Total Tindakan Terdata', proceduresData.summary?.totalProcedures ?? proceduresData.procedures.length]);
+      rows.push(['Tindakan Selesai (COMPLETED)', proceduresData.summary?.completedCount ?? 0]);
+      rows.push(['Menunggu Tindakan', proceduresData.summary?.waitingCount ?? 0]);
+      rows.push(['Sedang Berlangsung', proceduresData.summary?.inProgressCount ?? 0]);
+      rows.push(['Total Nilai Tagihan Paket (Rp)', maskVal(proceduresData.summary?.totalInvoiceAmount ?? 0)]);
+      rows.push(['Total Nominal Terbayar (Rp)', maskVal(proceduresData.summary?.totalPaidAmount ?? 0)]);
+      rows.push(['Total Fee Dokter (Rp)', maskVal(proceduresData.summary?.totalDoctorFee ?? 0)]);
+      rows.push([]);
+      rows.push([
+        'No',
+        'Tanggal',
+        'Jam',
+        'No. Tindakan',
+        'No. Booking',
+        'No. RM',
+        'Nama Pasien',
+        'Usia',
+        'Nama Wali',
+        'No. HP Wali',
+        'Metode / Paket Khitan',
+        'Dokter Operator',
+        'Asisten Medis',
+        'Alkes/Obat Terpotong (Item)',
+        'Status Tindakan',
+        'No. Invoice',
+        'Status Invoice',
+        'Biaya Paket (Rp)',
+        'Terbayar (Rp)',
+        'Fee Dokter (Rp)',
+        'Fee Karyawan (Rp)',
+        'Catatan',
+      ]);
+
+      proceduresData.procedures.forEach((proc, idx) => {
+        rows.push([
+          idx + 1,
+          proc.procedureDate || '-',
+          proc.procedureTime || '-',
+          proc.procedureNumber || '-',
+          proc.bookingNumber || '-',
+          proc.rmNumber || '-',
+          proc.patientName || '-',
+          proc.patientAge || '-',
+          proc.guardianName || '-',
+          proc.guardianPhone || '-',
+          proc.packageName || '-',
+          proc.doctorName || '-',
+          proc.assistantName || '-',
+          proc.usedItemsCount ?? 0,
+          proc.status || '-',
+          proc.invoiceNumber || '-',
+          proc.invoiceStatus || '-',
+          maskVal(proc.invoiceTotalAmount ?? 0),
+          maskVal(proc.invoicePaidAmount ?? 0),
+          maskVal(proc.doctorFeeAmount ?? 0),
+          maskVal(proc.employeeFeeAmount ?? 0),
+          proc.notes || '',
+        ]);
+      });
+    } else {
+      if (!productsData || !productsData.items || productsData.items.length === 0) {
+        showToast('Tidak ada data pengeluaran obat/alkes pada periode terpilih untuk diekspor.', 'info');
+        return;
+      }
+      filename = `Laporan_Pengeluaran_Obat_Alkes_${selectedBranch || 'ALL'}_${periodSlug}.csv`;
+      rows.push(['JENIS LAPORAN', 'Laporan Penjualan Obat & Pengeluaran Stok']);
+      rows.push([]);
+      rows.push(['RINGKASAN DISTRIBUSI BARANG', 'NILAI']);
+      rows.push(['Total Barang Terdistribusi (Unit)', productsData.summary?.totalItemsDisbursed ?? 0]);
+      rows.push(['Total Transaksi Tercatat', productsData.summary?.totalTransactions ?? 0]);
+      rows.push(['Item Include Paket Khitan (Unit)', productsData.summary?.totalIncludedItems ?? 0]);
+      rows.push(['Penjualan Add-on Kasir (Unit)', productsData.summary?.totalAddonItems ?? 0]);
+      rows.push(['Mutasi Keluar Gudang (Unit)', productsData.summary?.totalManualOutItems ?? 0]);
+      rows.push(['Omzet Penjualan Produk (Rp)', maskVal(productsData.summary?.totalRevenue ?? 0)]);
+      rows.push([]);
+      rows.push([
+        'No',
+        'Kode SKU',
+        'Nama Barang Medis / Obat',
+        'Kategori',
+        'Ukuran',
+        'Include Paket (Unit)',
+        'Add-on Kasir (Unit)',
+        'Total Terpotong (Unit)',
+        'Total Penjualan (Rp)',
+      ]);
+
+      productsData.items.forEach((it, idx) => {
+        rows.push([
+          idx + 1,
+          it.productSku,
+          it.productName,
+          it.category,
+          it.size || '-',
+          it.qtyIncluded,
+          it.qtyAddon,
+          it.qtyTotal,
+          maskVal(it.totalRevenue),
+        ]);
+      });
+    }
+
+    const res = downloadCsv(filename, rows);
+    if (res.success) {
+      showToast(`Laporan CSV berhasil diunduh (${res.filename})!`, 'success');
+    } else {
+      showToast('Gagal mengekspor CSV: ' + (res.error || 'Terjadi kesalahan sistem'), 'error');
     }
   };
 
@@ -428,10 +648,20 @@ export const FinancialReportView: React.FC = () => {
             disabled={isDownloadingPdf}
             onClick={handleDownloadFinancialPdf}
             className="px-3.5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-xs transition-all disabled:opacity-50"
-            title="Unduh laporan sebagai berkas file PDF"
+            title="Unduh tab laporan aktif sebagai berkas file PDF"
           >
             <Download className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{isDownloadingPdf ? 'Mengunduh...' : 'Download PDF'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportFinancialCsv}
+            className="px-3.5 py-2.5 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-xs transition-all"
+            title="Ekspor tab laporan aktif ke format CSV (Excel / Google Sheets)"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span className="hidden sm:inline">Export CSV</span>
           </button>
 
           <button
@@ -723,7 +953,7 @@ export const FinancialReportView: React.FC = () => {
       {activeTab === 'FINANCIAL' && (
         <div id="financial-report-print-document" className="space-y-6">
           {/* Printable Official Kop Surat */}
-          <div className="hidden print:flex print-kop items-center justify-between pb-4 mb-2 border-b-2 border-slate-900">
+          <div data-pdf-show="flex" className="hidden print:flex print-kop items-center justify-between pb-4 mb-2 border-b-2 border-slate-900">
             <div className="flex items-center gap-4">
               <NanoMasterLogo 
                 src={settings.logoUrl} 
@@ -949,7 +1179,38 @@ export const FinancialReportView: React.FC = () => {
 
       {/* TAB 2: LAPORAN TINDAKAN MEDIS KHITAN */}
       {activeTab === 'PROCEDURES' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-4">
+        <div id="procedures-report-print-document" className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-4">
+          {/* Printable Official Kop Surat */}
+          <div data-pdf-show="flex" className="hidden print:flex print-kop items-center justify-between pb-4 mb-2 border-b-2 border-slate-900">
+            <div className="flex items-center gap-4">
+              <NanoMasterLogo
+                src={settings.logoUrl}
+                height={50}
+                width={65}
+                className="max-h-[50px] max-w-[65px] object-contain print-kop-logo"
+              />
+              <div>
+                <h1 className="text-xl font-black text-slate-950 uppercase tracking-tight leading-tight">
+                  {settings.clinicName || 'NANO CIRCUMCISION'}
+                </h1>
+                <p className="text-xs font-bold text-slate-700">
+                  {(settings.tagline && settings.tagline !== 'Pusat Khitan Modern, Aman & Nyaman Tanpa Jahit' && settings.tagline !== 'Pusat Sunat Canggih & Modern Tanpa Jahit') ? settings.tagline : 'Sunat Canggih & Modern'}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                  {settings.address} • Telp: {settings.phone}
+                </p>
+              </div>
+            </div>
+            <div className="text-right">
+              <span className="inline-block px-3 py-1 bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider rounded-md">
+                LAPORAN TINDAKAN MEDIS
+              </span>
+              <div className="text-xs font-bold text-slate-700 mt-1">
+                Periode: {getPeriodLabel()}
+              </div>
+            </div>
+          </div>
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
               <h2 className="text-base sm:text-lg font-black text-slate-900 uppercase tracking-tight flex items-center gap-2">
@@ -1064,7 +1325,38 @@ export const FinancialReportView: React.FC = () => {
 
       {/* TAB 3: LAPORAN PENJUALAN OBAT & PENGELUARAN STOK */}
       {activeTab === 'PRODUCTS' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+        <div id="products-report-print-document" className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+          {/* Printable Official Kop Surat */}
+          <div data-pdf-show="flex" className="hidden print:flex print-kop items-center justify-between pb-4 mb-2 border-b-2 border-slate-900">
+            <div className="flex items-center gap-4">
+              <NanoMasterLogo
+                src={settings.logoUrl}
+                height={50}
+                width={65}
+                className="max-h-[50px] max-w-[65px] object-contain print-kop-logo"
+              />
+              <div>
+                <h1 className="text-xl font-black text-slate-950 uppercase tracking-tight leading-tight">
+                  {settings.clinicName || 'NANO CIRCUMCISION'}
+                </h1>
+                <p className="text-xs font-bold text-slate-700">
+                  {(settings.tagline && settings.tagline !== 'Pusat Khitan Modern, Aman & Nyaman Tanpa Jahit' && settings.tagline !== 'Pusat Sunat Canggih & Modern Tanpa Jahit') ? settings.tagline : 'Sunat Canggih & Modern'}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                  {settings.address} • Telp: {settings.phone}
+                </p>
+              </div>
+            </div>
+            <div className="text-right">
+              <span className="inline-block px-3 py-1 bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider rounded-md">
+                LAPORAN PENGELUARAN OBAT &amp; STOK
+              </span>
+              <div className="text-xs font-bold text-slate-700 mt-1">
+                Periode: {getPeriodLabel()}
+              </div>
+            </div>
+          </div>
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
               <h2 className="text-base sm:text-lg font-black text-slate-900 uppercase tracking-tight flex items-center gap-2">
@@ -1076,7 +1368,7 @@ export const FinancialReportView: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 no-print">
               <button
                 type="button"
                 onClick={handleFullSync}
@@ -1200,7 +1492,7 @@ export const FinancialReportView: React.FC = () => {
             </table>
           </div>
 
-          <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-700 space-y-2">
+          <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-700 space-y-2 no-print">
             <p className="font-medium leading-relaxed">
               Untuk melihat rincian pemotongan stok fisik barang per nomor transaksi pasien, filter per jenis celana/obat, dan ekspor cetak terpisah, buka modul <strong>Laporan Pengeluaran Stok</strong> melalui menu Keuangan atau tombol di bawah ini:
             </p>

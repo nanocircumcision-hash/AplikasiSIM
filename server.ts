@@ -2123,20 +2123,18 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const cleanInput = String(username).trim().toLowerCase();
-    const matched = allUsers.find(u => {
-      const email = (u.email || '').toLowerCase();
-      const uid = (u.uid || '').toLowerCase();
-      const role = (u.role || '').toLowerCase();
-      const fullName = (u.fullName || '').toLowerCase();
-      return (
-        email === cleanInput || 
-        uid === cleanInput ||
-        role === cleanInput ||
-        email.startsWith(cleanInput + '@') ||
-        (email.includes('@') && email.split('@')[0] === cleanInput) ||
-        fullName.includes(cleanInput)
-      );
-    });
+    const sortedUsers = [...allUsers].sort((a, b) => Number(a.id) - Number(b.id));
+    const getEmail = (u: any) => (u.email || '').toLowerCase();
+    const getUid = (u: any) => (u.uid || '').toLowerCase();
+    const getPrefix = (u: any) => (getEmail(u).includes('@') ? getEmail(u).split('@')[0] : '');
+    const getRole = (u: any) => (u.role || '').toLowerCase();
+    const getFullName = (u: any) => (u.fullName || '').toLowerCase();
+
+    const matched =
+      sortedUsers.find(u => getEmail(u) === cleanInput || getUid(u) === cleanInput || getPrefix(u) === cleanInput) ||
+      sortedUsers.find(u => getEmail(u).startsWith(cleanInput + '@') || getFullName(u) === cleanInput) ||
+      sortedUsers.find(u => getRole(u) === cleanInput) ||
+      sortedUsers.find(u => getFullName(u).includes(cleanInput));
 
     if (!matched) {
       return res.status(401).json({ 
@@ -2169,7 +2167,7 @@ app.post('/api/auth/login', async (req, res) => {
 
     // ---------------- MULTI-BRANCH ACCESS RESTRICTION ----------------
     // Super Admin / Owner / Master can access all branches
-    const isSuperUser = matched.role === 'owner' || matched.role === 'admin';
+    const isSuperUser = matched.role === 'owner' || matched.role === 'admin' || matched.role === 'super_admin';
     const requestedBranch = branchCode ? String(branchCode).trim().toUpperCase() : '';
     const userBranch = (matched.branchCode || 'PUSAT').toUpperCase();
 
@@ -2332,7 +2330,8 @@ app.get('/api/system-status', async (req, res) => {
 // Create User
 app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
   try {
-    if (req.user?.role !== 'owner' && req.user?.role !== 'admin') {
+    const actorRole = (req.user?.role || '').toLowerCase();
+    if (actorRole !== 'owner' && actorRole !== 'admin' && actorRole !== 'super_admin') {
       return res.status(403).json({ error: 'Hanya Super Admin / Owner yang dapat membuat pengguna baru' });
     }
 
@@ -2399,7 +2398,8 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const isSelf = req.user?.uid === userRow.uid || req.user?.email?.toLowerCase() === userRow.email?.toLowerCase();
-    const isAdminOrOwner = req.user?.role === 'owner' || req.user?.role === 'admin';
+    const actorRole = (req.user?.role || '').toLowerCase();
+    const isAdminOrOwner = actorRole === 'owner' || actorRole === 'admin' || actorRole === 'super_admin';
 
     if (!isAdminOrOwner && !isSelf) {
       return res.status(403).json({ error: 'Hanya Super Admin / Owner atau pemilik akun yang dapat mengedit data pengguna ini' });
@@ -2464,7 +2464,8 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
 // Delete User Permanently
 app.delete('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
-    if (req.user?.role !== 'owner' && req.user?.role !== 'admin') {
+    const actorRole = (req.user?.role || '').toLowerCase();
+    if (actorRole !== 'owner' && actorRole !== 'admin' && actorRole !== 'super_admin') {
       return res.status(403).json({ error: 'Hanya Super Admin / Owner yang berhak menghapus akun pengguna' });
     }
 
@@ -2508,7 +2509,8 @@ app.delete('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
 // Toggle User Status
 app.put('/api/users/:id/toggle-status', requireAuth, async (req: AuthRequest, res) => {
   try {
-    if (req.user?.role !== 'owner' && req.user?.role !== 'admin') {
+    const actorRole = (req.user?.role || '').toLowerCase();
+    if (actorRole !== 'owner' && actorRole !== 'admin' && actorRole !== 'super_admin') {
       return res.status(403).json({ error: 'Hanya Super Admin yang berhak menonaktifkan akun' });
     }
 
@@ -2855,13 +2857,13 @@ app.put('/api/packages/:id/prices', requireAuth, async (req: AuthRequest, res) =
 // Get All Products
 app.get('/api/products', async (req, res) => {
   try {
-    const { category, search, activeOnly } = req.query;
+    const { category, search, activeOnly, includeInactive } = req.query;
     let query = db.select().from(products);
     const list = await query.orderBy(products.category, products.name);
 
     let filtered = list;
-    if (activeOnly === 'true') {
-      filtered = filtered.filter(p => p.isActive);
+    if (activeOnly === 'true' || includeInactive !== 'true') {
+      filtered = filtered.filter(p => p.isActive !== false);
     }
     if (category && category !== 'ALL') {
       filtered = filtered.filter(p => p.category === category);
@@ -2882,7 +2884,10 @@ app.get('/api/products', async (req, res) => {
     if (branchFilter !== 'ALL' && !filtered.some(p => p.category === 'CELANA_SUNAT')) {
       await ensureProductVariants(branchFilter);
       const reQuery = await db.select().from(products).orderBy(products.category, products.name);
-      filtered = filterByBranch(reQuery, branchFilter);
+      const reActive = (activeOnly === 'true' || includeInactive !== 'true')
+        ? reQuery.filter(p => p.isActive !== false)
+        : reQuery;
+      filtered = filterByBranch(reActive, branchFilter);
     }
 
     const enriched = filtered.map(p => {
@@ -2904,9 +2909,71 @@ app.get('/api/products', async (req, res) => {
   }
 });
 
+type ProductPermissionKey =
+  | 'products.create'
+  | 'products.edit'
+  | 'products.edit_price'
+  | 'products.update_stock'
+  | 'products.delete';
+
+async function hasProductPermission(req: AuthRequest, permKey: ProductPermissionKey): Promise<boolean> {
+  const tokenRole = String(req.user?.role || '').toLowerCase();
+  if (tokenRole === 'owner' || tokenRole === 'super_admin' || tokenRole === 'superadmin' || tokenRole === 'master') {
+    return true;
+  }
+  try {
+    const uid = req.user?.uid;
+    const email = req.user?.email;
+    const matched = await db.select().from(users).where(
+      or(
+        uid ? eq(users.uid, String(uid)) : sql`false`,
+        email ? eq(users.email, String(email)) : sql`false`
+      )
+    ).limit(1);
+    if (matched.length === 0) return false;
+
+    const dbUser = matched[0];
+    const dbRole = String(dbUser.role || tokenRole).toLowerCase();
+    if (dbRole === 'owner' || dbRole === 'super_admin' || dbRole === 'superadmin' || dbRole === 'master') {
+      return true;
+    }
+
+    let perms: string[] = [];
+    if (dbUser.permissions) {
+      try {
+        const parsed = JSON.parse(dbUser.permissions);
+        if (Array.isArray(parsed)) perms = parsed;
+      } catch {
+        perms = [];
+      }
+    }
+
+    if (perms.length > 0) {
+      return perms.includes(permKey);
+    }
+
+    // Role defaults if custom permissions array is empty
+    if (dbRole === 'admin') {
+      return permKey !== 'products.edit_price';
+    }
+    if (dbRole === 'staff') {
+      return permKey === 'products.update_stock';
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 // Sync / populate product catalog for a branch
 app.post('/api/products/sync-branch-catalog', requireAuth, async (req: AuthRequest, res) => {
   try {
+    const authorized = await hasProductPermission(req, 'products.update_stock');
+    if (!authorized) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Anda tidak memiliki izin sinkronisasi & update stok katalog produk.',
+      });
+    }
     const branchFilter = getBranchFilter(req);
     const targetBranch = resolveTargetBranch(req, req.body.branchCode || (branchFilter !== 'ALL' ? branchFilter : 'PUSAT'));
     await ensureProductVariants(targetBranch);
@@ -2966,8 +3033,9 @@ app.post('/api/products/batch-celana-sizes', requireAuth, async (req: AuthReques
     const targetBranch = resolveTargetBranch(req, req.body.branchCode || (branchFilter !== 'ALL' ? branchFilter : 'PUSAT'));
     const allProducts = await db.select().from(products);
 
-    // Pre-check: if any size reduces stock below existing stock, enforce stock_reduction authority
+    // Pre-check permissions: stock increase/create vs stock reduction
     let hasReduction = false;
+    let hasIncreaseOrCreate = false;
     for (const s of sizesList) {
       const sizeKey = String(s.size).toUpperCase().trim();
       const branchSku = targetBranch === 'PUSAT' ? `PRD-CLN-${sizeKey}` : `PRD-CLN-${targetBranch}-${sizeKey}`;
@@ -2984,9 +3052,22 @@ app.post('/api/products/batch-celana-sizes', requireAuth, async (req: AuthReques
         if (p.name?.toUpperCase().includes(`(${sizeKey})`)) return true;
         return false;
       });
-      if (existingMatches.length > 0 && targetStock < existingMatches[0].stock) {
-        hasReduction = true;
-        break;
+      if (existingMatches.length > 0) {
+        if (targetStock < existingMatches[0].stock) {
+          hasReduction = true;
+        } else if (targetStock > existingMatches[0].stock) {
+          hasIncreaseOrCreate = true;
+        }
+      } else {
+        hasIncreaseOrCreate = true;
+      }
+    }
+    if (hasIncreaseOrCreate) {
+      const authorizedUpdate = await hasProductPermission(req, 'products.update_stock');
+      if (!authorizedUpdate) {
+        return res.status(403).json({
+          error: 'Akses Ditolak: Anda tidak memiliki izin "Update & Tambah Stok Barang / Obat".',
+        });
       }
     }
     if (hasReduction) {
@@ -3128,6 +3209,13 @@ app.post('/api/products/batch-celana-sizes', requireAuth, async (req: AuthReques
 // Create Product
 app.post('/api/products', requireAuth, async (req: AuthRequest, res) => {
   try {
+    const canCreate = await hasProductPermission(req, 'products.create');
+    if (!canCreate) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Akun Anda tidak memiliki izin "Tambah Barang / Produk Baru".',
+      });
+    }
+
     const { name, category, unit, sellPrice, costPrice, stock, minStock, description, sku, size, brand, drugType, drugClassification } = req.body;
     if (!name || !category) {
       return res.status(400).json({ error: 'Nama dan kategori produk wajib diisi' });
@@ -3155,11 +3243,10 @@ app.post('/api/products', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const initialStock = Number(stock || 0);
-    const userRole = (req.user?.role || '').toLowerCase();
-    const isOwnerOrSuper = userRole === 'owner' || userRole === 'super_admin' || userRole === 'superadmin';
-    if (!isOwnerOrSuper && (Number(sellPrice) > 0 || Number(costPrice) > 0)) {
+    const canSetPrice = await hasProductPermission(req, 'products.edit_price');
+    if (!canSetPrice && (Number(sellPrice) > 0 || Number(costPrice) > 0)) {
       return res.status(403).json({
-        error: 'Akses Ditolak: Anda tidak memiliki wewenang untuk menetapkan harga jual atau HPP obat/produk baru. Pengaturan harga hanya dapat dilakukan oleh Owner / Super Admin.'
+        error: 'Akses Ditolak: Anda tidak memiliki izin "Edit Harga Modal (HPP) & Harga Jual Barang" untuk menetapkan harga produk baru.'
       });
     }
 
@@ -3287,34 +3374,50 @@ app.put('/api/products/:id', requireAuth, async (req: AuthRequest, res) => {
 
     const existing = await db.select().from(products).where(eq(products.id, productId));
     if (existing.length === 0) return res.status(404).json({ error: 'Produk tidak ditemukan' });
+    const prev = existing[0];
 
-    // Strict price control: Only Owner or Super Admin can modify medicine/product prices
-    const userRole = (req.user?.role || '').toLowerCase();
-    const isOwnerOrSuper = userRole === 'owner' || userRole === 'super_admin' || userRole === 'superadmin';
-
-    if (!isOwnerOrSuper) {
-      if (sellPrice !== undefined && Number(sellPrice) !== existing[0].sellPrice) {
+    const sellChanged = sellPrice !== undefined && Number(sellPrice) !== prev.sellPrice;
+    const costChanged = costPrice !== undefined && Number(costPrice) !== prev.costPrice;
+    if (sellChanged || costChanged) {
+      const canEditPrice = await hasProductPermission(req, 'products.edit_price');
+      if (!canEditPrice) {
         return res.status(403).json({
-          error: 'Akses Ditolak: Anda tidak memiliki wewenang untuk mengubah harga jual obat/produk. Pengaturan harga berada sepenuhnya dalam kendali Owner / Super Admin untuk mencegah manipulasi data kasir.'
-        });
-      }
-      if (costPrice !== undefined && Number(costPrice) !== existing[0].costPrice) {
-        return res.status(403).json({
-          error: 'Akses Ditolak: Anda tidak memiliki wewenang untuk mengubah harga modal (HPP) obat/produk. Pengaturan harga berada sepenuhnya dalam kendali Owner / Super Admin.'
+          error: 'Akses Ditolak: Anda tidak memiliki izin "Edit Harga Modal (HPP) & Harga Jual Barang".'
         });
       }
     }
 
-    const cat = category !== undefined ? category : existing[0].category;
-    let newDescription = description !== undefined ? description : existing[0].description;
+    const prevMeta = parseProductMetadata(prev);
+    const infoChanged =
+      (name !== undefined && name !== prev.name) ||
+      (category !== undefined && category !== prev.category) ||
+      (unit !== undefined && unit !== prev.unit) ||
+      (minStock !== undefined && Number(minStock) !== prev.minStock) ||
+      (isActive !== undefined && Boolean(isActive) !== prev.isActive) ||
+      (description !== undefined && description !== prev.description) ||
+      (size !== undefined && size !== prevMeta.size) ||
+      (brand !== undefined && brand !== prevMeta.brand) ||
+      (drugType !== undefined && drugType !== prevMeta.drugType) ||
+      (drugClassification !== undefined && drugClassification !== prevMeta.drugClassification);
+
+    if (infoChanged) {
+      const canEditInfo = await hasProductPermission(req, 'products.edit');
+      if (!canEditInfo) {
+        return res.status(403).json({
+          error: 'Akses Ditolak: Anda tidak memiliki izin "Edit Nama & Info Barang / Produk".'
+        });
+      }
+    }
+
+    const cat = category !== undefined ? category : prev.category;
+    let newDescription = description !== undefined ? description : prev.description;
 
     if (size !== undefined || brand !== undefined || drugType !== undefined || drugClassification !== undefined) {
-      const meta = parseProductMetadata(existing[0]);
-      const s = size !== undefined ? size : meta.size;
-      const b = brand !== undefined ? brand : meta.brand;
-      const dt = drugType !== undefined ? drugType : meta.drugType;
-      const dc = drugClassification !== undefined ? drugClassification : meta.drugClassification;
-      const notes = description !== undefined ? description : meta.notes;
+      const s = size !== undefined ? size : prevMeta.size;
+      const b = brand !== undefined ? brand : prevMeta.brand;
+      const dt = drugType !== undefined ? drugType : prevMeta.drugType;
+      const dc = drugClassification !== undefined ? drugClassification : prevMeta.drugClassification;
+      const notes = description !== undefined ? description : prevMeta.notes;
 
       if (cat === 'CELANA_SUNAT') {
         newDescription = JSON.stringify({ size: s ? String(s).toUpperCase() : 'M', notes });
@@ -3325,18 +3428,18 @@ app.put('/api/products/:id', requireAuth, async (req: AuthRequest, res) => {
 
     await db.update(products)
       .set({
-        name: name !== undefined ? name : existing[0].name,
-        category: category !== undefined ? category : existing[0].category,
-        unit: unit !== undefined ? unit : existing[0].unit,
-        sellPrice: sellPrice !== undefined ? Number(sellPrice) : existing[0].sellPrice,
-        costPrice: costPrice !== undefined ? Number(costPrice) : existing[0].costPrice,
-        minStock: minStock !== undefined ? Number(minStock) : existing[0].minStock,
-        isActive: isActive !== undefined ? Boolean(isActive) : existing[0].isActive,
+        name: name !== undefined ? name : prev.name,
+        category: category !== undefined ? category : prev.category,
+        unit: unit !== undefined ? unit : prev.unit,
+        sellPrice: sellPrice !== undefined ? Number(sellPrice) : prev.sellPrice,
+        costPrice: costPrice !== undefined ? Number(costPrice) : prev.costPrice,
+        minStock: minStock !== undefined ? Number(minStock) : prev.minStock,
+        isActive: isActive !== undefined ? Boolean(isActive) : prev.isActive,
         description: newDescription,
       })
       .where(eq(products.id, productId));
 
-    await recordAudit('UPDATE', 'PRODUCT', existing[0].sku, req.user?.email || 'Admin', `Update data produk: ${name || existing[0].name}`);
+    await recordAudit('UPDATE', 'PRODUCT', prev.sku, req.user?.email || 'Admin', `Update data produk: ${name || prev.name}`);
     res.json({ success: true });
   } catch (err: any) {
     console.error(err);
@@ -3347,9 +3450,22 @@ app.put('/api/products/:id', requireAuth, async (req: AuthRequest, res) => {
 // Delete (Soft) Product
 app.delete('/api/products/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
+    const canDelete = await hasProductPermission(req, 'products.delete');
+    if (!canDelete) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Anda tidak memiliki izin "Hapus Barang / Produk".',
+      });
+    }
+
     const productId = Number(req.params.id);
+    const existing = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+    if (existing.length === 0) {
+      return res.status(404).json({ error: 'Produk tidak ditemukan' });
+    }
+
     await db.update(products).set({ isActive: false }).where(eq(products.id, productId));
-    res.json({ success: true });
+    await recordAudit('DELETE', 'PRODUCT', existing[0].sku, req.user?.email || 'Admin', `Menghapus/menonaktifkan produk: ${existing[0].name} (${existing[0].sku})`);
+    res.json({ success: true, message: `Produk ${existing[0].name} berhasil dihapus dari katalog aktif` });
   } catch (err: any) {
     res.status(500).json({ error: 'Gagal menonaktifkan produk' });
   }
@@ -3377,6 +3493,16 @@ app.post('/api/products/:id/adjust-stock', requireAuth, async (req: AuthRequest,
     const prevStock = product.stock;
     let newStock = prevStock;
     let loggedQty = qty;
+
+    // Enforce permission for stock addition / upward adjustment
+    if (movementType === 'IN' || (movementType === 'ADJUSTMENT' && qty > prevStock)) {
+      const authorizedUpdate = await hasProductPermission(req, 'products.update_stock');
+      if (!authorizedUpdate) {
+        return res.status(403).json({
+          error: 'Akses Ditolak: Anda tidak memiliki izin "Update & Tambah Stok Barang / Obat".',
+        });
+      }
+    }
 
     // Enforce restricted permission for any manual stock reduction (OUT or downward ADJUSTMENT)
     if (movementType === 'OUT' || (movementType === 'ADJUSTMENT' && qty < prevStock)) {

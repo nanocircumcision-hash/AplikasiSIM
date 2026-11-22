@@ -252,7 +252,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
         ? `Rencana Tindakan: ${formData.plannedProcedureDate} (${formData.plannedProcedureTime || '08:00'})`
         : undefined,
       branchCode: activeBranchCode || 'PUSAT',
-      cashierName: currentUser?.fullName || currentUser?.name || currentUser?.username || 'Kasir / Admin',
+      cashierName: currentUser?.fullName || currentUser?.name || currentUser?.username || currentUser?.email || 'Kasir / Admin',
       patientPhone: resolvedGuardianPhone,
     });
   };

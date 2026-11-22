@@ -222,11 +222,26 @@ export const generateElementPdfBlob = async (
   inlineResolvedColorsOnClone(element, clone);
   clone.querySelectorAll('.no-print').forEach((el) => el.remove());
 
+  // Reveal elements explicitly marked for PDF capture (e.g. Kop Surat & Signature blocks)
+  clone.querySelectorAll<HTMLElement>('[data-pdf-show]').forEach((el) => {
+    const displayMode = el.getAttribute('data-pdf-show') || 'block';
+    el.classList.remove('hidden');
+    el.style.display = displayMode;
+  });
+
+  // Prevent wide tables inside overflow-x-auto / overflow-hidden from clipping horizontally
+  clone.querySelectorAll<HTMLElement>('.overflow-x-auto, .overflow-hidden').forEach((el) => {
+    el.style.overflow = 'visible';
+    el.style.overflowX = 'visible';
+  });
+
+  const defaultMaxWidth = options.orientation === 'landscape' ? '281mm' : '210mm';
+
   // Enforce crisp white print sheet styling on clone without affecting visible UI
   clone.style.background = '#ffffff';
   clone.style.color = '#0f172a';
   clone.style.width = options.cloneWidth ?? '100%';
-  clone.style.maxWidth = options.cloneMaxWidth ?? '210mm';
+  clone.style.maxWidth = options.cloneMaxWidth ?? defaultMaxWidth;
   clone.style.margin = '0 auto';
   clone.style.boxSizing = 'border-box';
   clone.style.boxShadow = 'none';

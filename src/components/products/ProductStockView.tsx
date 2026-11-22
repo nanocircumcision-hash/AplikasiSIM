@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useClinic } from '../../context/ClinicContext';
 import { Product, ProductCategory, StockMovement, CelanaSize, DrugType, DrugClassification } from '../../types';
-import { canReduceStock } from '../../utils/permissionUtils';
+import {
+  canCreateProduct,
+  canEditProduct,
+  canEditProductPrice,
+  canUpdateProductStock,
+  canReduceStock,
+  canDeleteProduct,
+} from '../../utils/permissionUtils';
 import {
   Package,
   Plus,
@@ -61,9 +68,11 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
     inventorySummary,
     createProduct,
     updateProduct,
+    deleteProduct,
     adjustStock,
     batchSetCelanaSizes,
     refreshAllData,
+    getHeaders,
     currentUser,
     showToast,
     activeBranchCode,
@@ -84,10 +93,7 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
       setIsSyncingCatalog(true);
       const res = await fetch('/api/products/sync-branch-catalog', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-branch-code': activeBranchCode || 'PUSAT',
-        },
+        headers: getHeaders(),
         body: JSON.stringify({ branchCode: activeBranchCode || 'PUSAT' }),
       });
       const data = await res.json();
@@ -108,16 +114,20 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [deletingProduct, setDeletingProduct] = useState<Product | null>(null);
+  const [isDeletingProduct, setIsDeletingProduct] = useState(false);
   const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [isMovementsLoading, setIsMovementsLoading] = useState(false);
 
-  // Strict Security: Only Owner and Super Admin can edit product prices
-  const userRole = (currentUser?.role || '').toLowerCase();
-  const isOwnerOrSuper = userRole === 'owner' || userRole === 'super_admin' || userRole === 'superadmin';
-  // Restricted Permission: Only Owner, Super Admin, or users explicitly granted 'stock_reduction' can reduce stock
+  // Delegable Granular Product Permissions (Managed by Owner & Super Admin in User Management)
+  const canCreateProductAccess = canCreateProduct(currentUser);
+  const canEditProductAccess = canEditProduct(currentUser);
+  const canEditPriceAccess = canEditProductPrice(currentUser);
+  const canUpdateStockAccess = canUpdateProductStock(currentUser);
   const canReduceStockAccess = canReduceStock(currentUser);
+  const canDeleteProductAccess = canDeleteProduct(currentUser);
 
   // Quick Restock (+ Tambah Stok Obat) Modal State (Bisa diakses Staff & Admin)
   const [isQuickRestockModalOpen, setIsQuickRestockModalOpen] = useState(false);
@@ -216,9 +226,10 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
     return { size, brand, drugType, drugClassification };
   };
 
-  // Filtered Products
+  // Filtered Products (hanya produk aktif)
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
+      if (p.isActive === false) return false;
       const matchCat = selectedCategory === 'ALL' || p.category === selectedCategory;
       const meta = getProductMeta(p);
 
@@ -347,14 +358,18 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
   };
 
   const handleOpenAddModal = () => {
+    if (!canCreateProductAccess) {
+      showToast('Akses Ditolak: Anda tidak memiliki izin menambah produk baru.', 'error');
+      return;
+    }
     setEditingProduct(null);
     setFormData({
       sku: '',
       name: '',
       category: 'OBAT',
       unit: 'pcs',
-      sellPrice: 50000,
-      costPrice: 25000,
+      sellPrice: canEditPriceAccess ? 50000 : 0,
+      costPrice: canEditPriceAccess ? 25000 : 0,
       stock: 20,
       minStock: 10,
       description: '',
@@ -367,6 +382,10 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
   };
 
   const handleOpenEditModal = (product: Product) => {
+    if (!canEditProductAccess && !canEditPriceAccess) {
+      showToast('Akses Ditolak: Anda tidak memiliki izin mengubah data atau harga produk.', 'error');
+      return;
+    }
     const meta = getProductMeta(product);
     setEditingProduct(product);
     setFormData({
@@ -385,6 +404,19 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
       drugClassification: meta.drugClassification || 'ANTI_NYERI',
     });
     setIsAddModalOpen(true);
+  };
+
+  const handleConfirmDeleteProduct = async () => {
+    if (!deletingProduct) return;
+    setIsDeletingProduct(true);
+    try {
+      const res = await deleteProduct(deletingProduct.id);
+      if (res.success) {
+        setDeletingProduct(null);
+      }
+    } finally {
+      setIsDeletingProduct(false);
+    }
   };
 
   const handleSubmitProduct = async (e: React.FormEvent) => {
@@ -414,37 +446,40 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
     }
 
     if (editingProduct) {
-      // Keamanan Harga: Jika bukan Owner / Super Admin, pertahankan harga asli obat/produk
-      const finalSellPrice = isOwnerOrSuper ? formData.sellPrice : editingProduct.sellPrice;
-      const finalCostPrice = isOwnerOrSuper ? formData.costPrice : editingProduct.costPrice;
+      const finalSellPrice = canEditPriceAccess ? formData.sellPrice : editingProduct.sellPrice;
+      const finalCostPrice = canEditPriceAccess ? formData.costPrice : editingProduct.costPrice;
 
-      if (!isOwnerOrSuper && (formData.sellPrice !== editingProduct.sellPrice || formData.costPrice !== editingProduct.costPrice)) {
-        showToast('Peringatan: Harga obat tidak dapat diubah oleh staf/admin biasa. Perubahan harga dikunci khusus untuk Owner / Super Admin.', 'info');
-      }
-
-      const res = await updateProduct(editingProduct.id, {
-        name: formData.name,
-        category: formData.category,
-        unit: formData.unit,
+      const payload: any = {
         sellPrice: finalSellPrice,
         costPrice: finalCostPrice,
-        minStock: formData.minStock,
-        description: cleanDesc,
-        size: formData.size,
-        brand: formData.brand,
-        drugType: formData.drugType,
-        drugClassification: formData.drugClassification,
-      });
+      };
+      if (canEditProductAccess) {
+        payload.name = formData.name;
+        payload.category = formData.category;
+        payload.unit = formData.unit;
+        payload.minStock = formData.minStock;
+        payload.description = cleanDesc;
+        payload.size = formData.size;
+        payload.brand = formData.brand;
+        payload.drugType = formData.drugType;
+        payload.drugClassification = formData.drugClassification;
+      }
+
+      const res = await updateProduct(editingProduct.id, payload);
       if (res.success) setIsAddModalOpen(false);
     } else {
-      if (!isOwnerOrSuper && (formData.sellPrice > 0 || formData.costPrice > 0)) {
-        showToast('Akses Ditolak: Hanya Owner atau Super Admin yang dapat menetapkan harga jual dan modal obat/produk baru.', 'error');
+      if (!canCreateProductAccess) {
+        showToast('Akses Ditolak: Anda tidak memiliki izin menambah produk baru.', 'error');
+        return;
+      }
+      if (!canEditPriceAccess && (formData.sellPrice > 0 || formData.costPrice > 0)) {
+        showToast('Akses Ditolak: Anda tidak memiliki izin menetapkan harga jual atau modal produk baru.', 'error');
         return;
       }
       const res = await createProduct({
         ...formData,
-        sellPrice: isOwnerOrSuper ? formData.sellPrice : 0,
-        costPrice: isOwnerOrSuper ? formData.costPrice : 0,
+        sellPrice: canEditPriceAccess ? formData.sellPrice : 0,
+        costPrice: canEditPriceAccess ? formData.costPrice : 0,
         description: cleanDesc,
       });
       if (res.success) setIsAddModalOpen(false);
@@ -452,11 +487,15 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
   };
 
   const handleOpenAdjustmentModal = (product: Product) => {
+    if (!canUpdateStockAccess && !canReduceStockAccess) {
+      showToast('Akses Ditolak: Anda tidak memiliki izin mengubah stok barang.', 'error');
+      return;
+    }
     setAdjustingProduct(product);
     setAdjustmentData({
-      movementType: 'IN',
-      quantity: 10,
-      notes: 'Penerimaan stok obat / alkes baru dari supplier',
+      movementType: canUpdateStockAccess ? 'IN' : 'OUT',
+      quantity: canUpdateStockAccess ? 10 : 1,
+      notes: canUpdateStockAccess ? 'Penerimaan stok obat / alkes baru dari supplier' : '',
     });
   };
 
@@ -470,6 +509,15 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
       }
     } else if (adjustmentData.quantity <= 0) {
       showToast('Jumlah mutasi harus lebih dari 0', 'error');
+      return;
+    }
+
+    if (
+      !canUpdateStockAccess &&
+      (adjustmentData.movementType === 'IN' ||
+        (adjustmentData.movementType === 'ADJUSTMENT' && adjustmentData.quantity > adjustingProduct.stock))
+    ) {
+      showToast('Akses Ditolak: Anda tidak memiliki izin penambahan/update stok barang.', 'error');
       return;
     }
 
@@ -628,38 +676,42 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Tombol Sinkronisasi Katalog Cabang */}
-          <button
-            id="btn-sync-branch-catalog"
-            type="button"
-            disabled={isSyncingCatalog}
-            onClick={handleSyncBranchCatalog}
-            className="px-3.5 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs active:scale-95 cursor-pointer disabled:opacity-50"
-            title={`Sinkronkan master varian celana & obat standar ke cabang ${currentBranch.name}`}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-blue-700 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
-            <span>{isSyncingCatalog ? 'Sinkronisasi...' : 'Sinkronkan Katalog Cabang'}</span>
-          </button>
+          {canUpdateStockAccess && (
+            <button
+              id="btn-sync-branch-catalog"
+              type="button"
+              disabled={isSyncingCatalog}
+              onClick={handleSyncBranchCatalog}
+              className="px-3.5 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs active:scale-95 cursor-pointer disabled:opacity-50"
+              title={`Sinkronkan master varian celana & obat standar ke cabang ${currentBranch.name}`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-blue-700 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
+              <span>{isSyncingCatalog ? 'Sinkronisasi...' : 'Sinkronkan Katalog Cabang'}</span>
+            </button>
+          )}
 
-          {/* Tombol Cepat Tambah Stok Obat (Bisa diakses Staff & Admin) */}
-          <button
-            id="btn-quick-add-stock"
-            type="button"
-            onClick={handleOpenQuickRestockModal}
-            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-xs active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
-            title="Tambah stok fisik obat & barang (Barang Masuk / Restock)"
-          >
-            <Boxes className="w-4 h-4 text-emerald-100" />
-            <span>+ Tambah Stok Obat (Restock)</span>
-          </button>
+          {/* Tombol Cepat Tambah Stok Obat */}
+          {canUpdateStockAccess && (
+            <button
+              id="btn-quick-add-stock"
+              type="button"
+              onClick={handleOpenQuickRestockModal}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-xs active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+              title="Tambah stok fisik obat & barang (Barang Masuk / Restock)"
+            >
+              <Boxes className="w-4 h-4 text-emerald-100" />
+              <span>+ Tambah Stok Obat (Restock)</span>
+            </button>
+          )}
 
-          {/* Tombol Cepat Kurangi Stok Obat (Hanya Pengguna Dengan Izin Pengurangan Stok) */}
+          {/* Tombol Cepat Kurangi Stok Obat */}
           {canReduceStockAccess && (
             <button
               id="btn-quick-reduce-stock"
               type="button"
               onClick={() => handleOpenQuickReduceModal()}
               className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-xs active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
-              title="Kurangi stok fisik obat/produk (Kadaluwarsa, Rusak, Opname Turun) — Khusus Izin Terbatas"
+              title="Kurangi stok fisik obat/produk (Kadaluwarsa, Rusak, Opname Turun)"
             >
               <MinusCircle className="w-4 h-4 text-rose-100" />
               <span>- Kurangi Stok Obat</span>
@@ -667,15 +719,17 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
           )}
 
           {/* Tombol Khusus: Atur Stok Varian Celana Sunat (XS - XL) */}
-          <button
-            id="btn-open-celana-batch"
-            type="button"
-            onClick={handleOpenCelanaBatchModal}
-            className="px-4 py-2.5 bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-xs active:scale-95 cursor-pointer"
-          >
-            <span className="text-sm">🩲</span>
-            Atur Stok Ukuran Celana (XS - XL)
-          </button>
+          {canUpdateStockAccess && (
+            <button
+              id="btn-open-celana-batch"
+              type="button"
+              onClick={handleOpenCelanaBatchModal}
+              className="px-4 py-2.5 bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-xs active:scale-95 cursor-pointer"
+            >
+              <span className="text-sm">🩲</span>
+              Atur Stok Ukuran Celana (XS - XL)
+            </button>
+          )}
 
           {onNavigate && (
             <button
@@ -697,15 +751,17 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
             Riwayat Mutasi
           </button>
 
-          <button
-            id="btn-add-product"
-            onClick={handleOpenAddModal}
-            className="px-4 py-2.5 bg-sky-700 hover:bg-sky-800 text-white rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-xs active:scale-95 cursor-pointer"
-            title={!isOwnerOrSuper ? 'Tambah produk baru (Penetapan harga oleh Owner/Super Admin)' : 'Tambah Produk Baru'}
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Produk Baru</span>
-          </button>
+          {canCreateProductAccess && (
+            <button
+              id="btn-add-product"
+              onClick={handleOpenAddModal}
+              className="px-4 py-2.5 bg-sky-700 hover:bg-sky-800 text-white rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-xs active:scale-95 cursor-pointer"
+              title="Tambah Produk Baru"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Produk Baru</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -784,15 +840,17 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleOpenCelanaBatchModal}
-              className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer self-start sm:self-auto"
-            >
-              Update Semua Ukuran
-            </button>
-          </div>
+          {canUpdateStockAccess && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleOpenCelanaBatchModal}
+                className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer self-start sm:self-auto"
+              >
+                Update Semua Ukuran
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 pt-1">
@@ -835,37 +893,43 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
                 </div>
 
                 {/* Quick Add Stock Buttons */}
-                <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1">
-                  <span className="text-[9px] font-bold text-slate-400">Tambah:</span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleQuickAddCelanaStock(size, 5)}
-                      className="px-1.5 py-0.5 text-[10px] font-black bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 rounded transition-all active:scale-95 cursor-pointer"
-                      title={`Tambah 5 pcs stok ukuran ${size}`}
-                    >
-                      +5
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleQuickAddCelanaStock(size, 10)}
-                      className="px-1.5 py-0.5 text-[10px] font-black bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 rounded transition-all active:scale-95 cursor-pointer"
-                      title={`Tambah 10 pcs stok ukuran ${size}`}
-                    >
-                      +10
-                    </button>
-                    {prod && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAdjustmentModal(prod)}
-                        className="p-1 text-[10px] text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded transition-all cursor-pointer"
-                        title="Mutasi Detail"
-                      >
-                        <RefreshCw className="w-2.5 h-2.5" />
-                      </button>
-                    )}
+                {(canUpdateStockAccess || (prod && canReduceStockAccess)) && (
+                  <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1">
+                    <span className="text-[9px] font-bold text-slate-400">Stok:</span>
+                    <div className="flex items-center gap-1">
+                      {canUpdateStockAccess && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAddCelanaStock(size, 5)}
+                            className="px-1.5 py-0.5 text-[10px] font-black bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 rounded transition-all active:scale-95 cursor-pointer"
+                            title={`Tambah 5 pcs stok ukuran ${size}`}
+                          >
+                            +5
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAddCelanaStock(size, 10)}
+                            className="px-1.5 py-0.5 text-[10px] font-black bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 rounded transition-all active:scale-95 cursor-pointer"
+                            title={`Tambah 10 pcs stok ukuran ${size}`}
+                          >
+                            +10
+                          </button>
+                        </>
+                      )}
+                      {prod && (canUpdateStockAccess || canReduceStockAccess) && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAdjustmentModal(prod)}
+                          className="p-1 text-[10px] text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded transition-all cursor-pointer"
+                          title="Mutasi Detail"
+                        >
+                          <RefreshCw className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             );
           })}
@@ -1133,15 +1197,17 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-center">
                         <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            id={`btn-mutate-${p.id}`}
-                            onClick={() => handleOpenAdjustmentModal(p)}
-                            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
-                            title="Tambah Stok Masuk / Penyesuaian Fisik"
-                          >
-                            <Plus className="w-3 h-3 text-emerald-700" />
-                            <span>+ Stok</span>
-                          </button>
+                          {canUpdateStockAccess && (
+                            <button
+                              id={`btn-mutate-${p.id}`}
+                              onClick={() => handleOpenAdjustmentModal(p)}
+                              className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+                              title="Tambah Stok Masuk / Penyesuaian Fisik"
+                            >
+                              <Plus className="w-3 h-3 text-emerald-700" />
+                              <span>+ Stok</span>
+                            </button>
+                          )}
                           {canReduceStockAccess && (
                             <button
                               id={`btn-reduce-${p.id}`}
@@ -1149,20 +1215,39 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
                               disabled={p.stock <= 0}
                               onClick={() => handleOpenQuickReduceModal(p)}
                               className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed text-rose-800 border border-rose-200 rounded-lg text-[11px] font-black flex items-center gap-1 transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
-                              title={p.stock <= 0 ? 'Stok sudah 0' : 'Kurangi stok produk/obat ini (Khusus Izin Pengurangan Stok)'}
+                              title={p.stock <= 0 ? 'Stok sudah 0' : 'Kurangi stok produk/obat ini'}
                             >
                               <MinusCircle className="w-3 h-3 text-rose-700" />
                               <span>Kurangi</span>
                             </button>
                           )}
-                          <button
-                            id={`btn-edit-${p.id}`}
-                            onClick={() => handleOpenEditModal(p)}
-                            className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-sky-50 rounded-lg transition-all cursor-pointer shrink-0"
-                            title={isOwnerOrSuper ? 'Edit Data Produk & Harga (Owner/Super)' : 'Edit Info Produk (Harga Terkunci)'}
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
+                          {(canEditProductAccess || canEditPriceAccess) && (
+                            <button
+                              id={`btn-edit-${p.id}`}
+                              onClick={() => handleOpenEditModal(p)}
+                              className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-sky-50 rounded-lg transition-all cursor-pointer shrink-0"
+                              title={
+                                canEditProductAccess && canEditPriceAccess
+                                  ? 'Edit Data Produk & Harga'
+                                  : canEditProductAccess
+                                  ? 'Edit Nama & Info Produk'
+                                  : 'Edit Harga Produk'
+                              }
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDeleteProductAccess && (
+                            <button
+                              id={`btn-delete-${p.id}`}
+                              type="button"
+                              onClick={() => setDeletingProduct(p)}
+                              className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-all cursor-pointer shrink-0"
+                              title="Hapus Barang / Produk"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1362,250 +1447,281 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
 
             <form onSubmit={handleSubmitProduct} className="flex-1 flex flex-col min-h-0 overflow-hidden">
               <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Nama Produk / Perlengkapan Khitan <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    id="input-product-name"
-                    type="text"
-                    required
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    placeholder="Contoh: Sanmol Paracetamol Sirup 120mg / 5ml"
-                    className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Kategori <span className="text-rose-500">*</span>
-                    </label>
-                    <select
-                      id="select-product-category"
-                      value={formData.category}
-                      onChange={(e) => setFormData({ ...formData, category: e.target.value as ProductCategory })}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                    >
-                      <option value="OBAT">Obat (Oral / Salep)</option>
-                      <option value="OBAT_TETES">Obat Tetes</option>
-                      <option value="CELANA_SUNAT">Celana Sunat</option>
-                      <option value="AKSESORIS">Aksesoris & Sertifikat</option>
-                      <option value="MAINAN">Mainan Anak</option>
-                      <option value="LAINNYA">Produk Lainnya</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Satuan Unit
-                    </label>
-                    <select
-                      id="select-product-unit"
-                      value={formData.unit}
-                      onChange={(e) => setFormData({ ...formData, unit: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                    >
-                      <option value="pcs">pcs</option>
-                      <option value="botol">botol</option>
-                      <option value="tube">tube</option>
-                      <option value="paket">paket</option>
-                      <option value="lembar">lembar</option>
-                      <option value="box">box</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Conditional Fields: Celana Sunat Size */}
-                {formData.category === 'CELANA_SUNAT' && (
-                  <div className="p-3 bg-purple-50 rounded-xl border border-purple-200 space-y-1.5">
-                    <label className="block text-xs font-bold text-purple-950">
-                      Ukuran Celana Sunat <span className="text-rose-500">*</span>
-                    </label>
-                    <div className="grid grid-cols-5 gap-2">
-                      {(['XS', 'S', 'M', 'L', 'XL'] as CelanaSize[]).map((sz, idx) => (
-                        <button
-                          key={`setup-sz-${sz}-${idx}`}
-                          type="button"
-                          onClick={() => setFormData({ ...formData, size: sz })}
-                          className={`py-1.5 text-xs font-black rounded-lg border text-center transition-all cursor-pointer ${
-                            formData.size === sz
-                              ? 'bg-purple-700 text-white border-purple-700 shadow-xs'
-                              : 'bg-white text-purple-900 border-purple-200 hover:bg-purple-100'
-                          }`}
-                        >
-                          {sz}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Conditional Fields: Obat Brand & Drug Type */}
-                {formData.category === 'OBAT' && (
-                  <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 space-y-2.5">
-                    <div>
-                      <label className="block text-xs font-bold text-emerald-950 mb-1">
-                        Golongan / Klasifikasi Obat Khitan <span className="text-rose-500">*</span>
-                      </label>
-                      <select
-                        value={formData.drugClassification || 'ANTI_NYERI'}
-                        onChange={(e) => setFormData({ ...formData, drugClassification: e.target.value as DrugClassification })}
-                        className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800"
-                      >
-                        <option value="ANTI_NYERI">🟣 Anti Nyeri / Analgetik / Penurun Panas (Termasuk Paket)</option>
-                        <option value="ANTI_BENGKAK">🟠 Anti Bengkak / Anti-inflamasi (Termasuk Paket)</option>
-                        <option value="ANTI_BIOTIK">🔵 Antibiotik Pencegah Infeksi (Termasuk Paket)</option>
-                        <option value="LAINNYA">⚪ Obat Khitan Lainnya</option>
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3">
+                {(() => {
+                  const infoDisabled = Boolean(editingProduct && !canEditProductAccess);
+                  return (
+                    <>
                       <div>
-                        <label className="block text-xs font-bold text-emerald-950 mb-1">
-                          Merek / Brand Obat
+                        <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
+                          <span>Nama Produk / Perlengkapan Khitan <span className="text-rose-500">*</span></span>
+                          {infoDisabled && (
+                            <span className="text-[10px] font-bold text-amber-700 flex items-center gap-0.5">
+                              🔒 Terkunci
+                            </span>
+                          )}
                         </label>
                         <input
+                          id="input-product-name"
                           type="text"
-                          value={formData.brand}
-                          onChange={(e) => setFormData({ ...formData, brand: e.target.value })}
-                          placeholder="Contoh: Sanmol / Tempra / Ponstan"
-                          className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800"
+                          required
+                          disabled={infoDisabled}
+                          value={formData.name}
+                          onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                          placeholder="Contoh: Sanmol Paracetamol Sirup 120mg / 5ml"
+                          className={`w-full px-3.5 py-2 border rounded-xl text-xs font-medium focus:outline-none ${
+                            infoDisabled
+                              ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+                              : 'border-slate-300 text-slate-800 focus:ring-2 focus:ring-sky-500'
+                          }`}
                         />
                       </div>
-                      <div>
-                        <label className="block text-xs font-bold text-emerald-950 mb-1">
-                          Tipe Sediaan
-                        </label>
-                        <select
-                          value={formData.drugType || 'Sirup'}
-                          onChange={(e) => setFormData({ ...formData, drugType: e.target.value as DrugType })}
-                          className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800"
-                        >
-                          <option value="Sirup">🥄 Sirup (Anak)</option>
-                          <option value="Pil / Kapsul">💊 Pil / Tablet / Kapsul</option>
-                          <option value="Salep">🧴 Salep / Gel</option>
-                          <option value="Drops / Tetes">💧 Tetes</option>
-                        </select>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            Kategori <span className="text-rose-500">*</span>
+                          </label>
+                          <select
+                            id="select-product-category"
+                            disabled={infoDisabled}
+                            value={formData.category}
+                            onChange={(e) => setFormData({ ...formData, category: e.target.value as ProductCategory })}
+                            className={`w-full px-3 py-2 border rounded-xl text-xs font-bold focus:outline-none ${
+                              infoDisabled
+                                ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+                                : 'border-slate-300 text-slate-800 focus:ring-2 focus:ring-sky-500'
+                            }`}
+                          >
+                            <option value="OBAT">Obat (Oral / Salep)</option>
+                            <option value="OBAT_TETES">Obat Tetes</option>
+                            <option value="CELANA_SUNAT">Celana Sunat</option>
+                            <option value="AKSESORIS">Aksesoris & Sertifikat</option>
+                            <option value="MAINAN">Mainan Anak</option>
+                            <option value="LAINNYA">Produk Lainnya</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            Satuan Unit
+                          </label>
+                          <select
+                            id="select-product-unit"
+                            disabled={infoDisabled}
+                            value={formData.unit}
+                            onChange={(e) => setFormData({ ...formData, unit: e.target.value })}
+                            className={`w-full px-3 py-2 border rounded-xl text-xs font-medium focus:outline-none ${
+                              infoDisabled
+                                ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+                                : 'border-slate-300 text-slate-800 focus:ring-2 focus:ring-sky-500'
+                            }`}
+                          >
+                            <option value="pcs">pcs</option>
+                            <option value="botol">botol</option>
+                            <option value="tube">tube</option>
+                            <option value="paket">paket</option>
+                            <option value="lembar">lembar</option>
+                            <option value="box">box</option>
+                          </select>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                )}
 
-                {/* Kebijakan Keamanan Harga Khusus Owner / Super Admin */}
-                {!isOwnerOrSuper && (
-                  <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold">Keamanan Sistem:</span> Anda login sebagai <strong>{currentUser?.role || 'Staff'}</strong>. Pengaturan dan perubahan harga jual serta modal (HPP) dikunci khusus untuk <strong>Owner / Super Admin</strong> guna mencegah manipulasi kasir.
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
-                      <span>Harga Modal (HPP) <span className="text-rose-500">*</span></span>
-                      {!isOwnerOrSuper && (
-                        <span className="text-[10px] font-bold text-amber-700 flex items-center gap-0.5">
-                          🔒 Terkunci
-                        </span>
+                      {/* Conditional Fields: Celana Sunat Size */}
+                      {formData.category === 'CELANA_SUNAT' && (
+                        <div className="p-3 bg-purple-50 rounded-xl border border-purple-200 space-y-1.5">
+                          <label className="block text-xs font-bold text-purple-950">
+                            Ukuran Celana Sunat <span className="text-rose-500">*</span>
+                          </label>
+                          <div className="grid grid-cols-5 gap-2">
+                            {(['XS', 'S', 'M', 'L', 'XL'] as CelanaSize[]).map((sz, idx) => (
+                              <button
+                                key={`setup-sz-${sz}-${idx}`}
+                                type="button"
+                                disabled={infoDisabled}
+                                onClick={() => setFormData({ ...formData, size: sz })}
+                                className={`py-1.5 text-xs font-black rounded-lg border text-center transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
+                                  formData.size === sz
+                                    ? 'bg-purple-700 text-white border-purple-700 shadow-xs'
+                                    : 'bg-white text-purple-900 border-purple-200 hover:bg-purple-100 cursor-pointer'
+                                }`}
+                              >
+                                {sz}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       )}
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-bold">Rp</span>
-                      <input
-                        id="input-product-cost"
-                        type="number"
-                        min="0"
-                        disabled={!isOwnerOrSuper}
-                        value={formData.costPrice}
-                        onChange={(e) => setFormData({ ...formData, costPrice: Number(e.target.value) })}
-                        className={`w-full pl-9 pr-3 py-2 border rounded-xl text-xs font-bold ${
-                          !isOwnerOrSuper
-                            ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
-                            : 'border-slate-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500'
-                        }`}
-                        title={!isOwnerOrSuper ? 'Terkunci: Hanya Owner / Super Admin yang dapat mengubah harga modal' : ''}
-                      />
-                    </div>
-                  </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
-                      <span>Harga Jual (Add-on) <span className="text-rose-500">*</span></span>
-                      {!isOwnerOrSuper && (
-                        <span className="text-[10px] font-bold text-amber-700 flex items-center gap-0.5">
-                          🔒 Terkunci
-                        </span>
+                      {/* Conditional Fields: Obat Brand & Drug Type */}
+                      {formData.category === 'OBAT' && (
+                        <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 space-y-2.5">
+                          <div>
+                            <label className="block text-xs font-bold text-emerald-950 mb-1">
+                              Golongan / Klasifikasi Obat Khitan <span className="text-rose-500">*</span>
+                            </label>
+                            <select
+                              disabled={infoDisabled}
+                              value={formData.drugClassification || 'ANTI_NYERI'}
+                              onChange={(e) => setFormData({ ...formData, drugClassification: e.target.value as DrugClassification })}
+                              className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500"
+                            >
+                              <option value="ANTI_NYERI">🟣 Anti Nyeri / Analgetik / Penurun Panas (Termasuk Paket)</option>
+                              <option value="ANTI_BENGKAK">🟠 Anti Bengkak / Anti-inflamasi (Termasuk Paket)</option>
+                              <option value="ANTI_BIOTIK">🔵 Antibiotik Pencegah Infeksi (Termasuk Paket)</option>
+                              <option value="LAINNYA">⚪ Obat Khitan Lainnya</option>
+                            </select>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-bold text-emerald-950 mb-1">
+                                Merek / Brand Obat
+                              </label>
+                              <input
+                                type="text"
+                                disabled={infoDisabled}
+                                value={formData.brand}
+                                onChange={(e) => setFormData({ ...formData, brand: e.target.value })}
+                                placeholder="Contoh: Sanmol / Tempra / Ponstan"
+                                className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-bold text-emerald-950 mb-1">
+                                Tipe Sediaan
+                              </label>
+                              <select
+                                disabled={infoDisabled}
+                                value={formData.drugType || 'Sirup'}
+                                onChange={(e) => setFormData({ ...formData, drugType: e.target.value as DrugType })}
+                                className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500"
+                              >
+                                <option value="Sirup">🥄 Sirup (Anak)</option>
+                                <option value="Pil / Kapsul">💊 Pil / Tablet / Kapsul</option>
+                                <option value="Salep">🧴 Salep / Gel</option>
+                                <option value="Drops / Tetes">💧 Tetes</option>
+                              </select>
+                            </div>
+                          </div>
+                        </div>
                       )}
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-bold">Rp</span>
-                      <input
-                        id="input-product-sell"
-                        type="number"
-                        min="0"
-                        disabled={!isOwnerOrSuper}
-                        value={formData.sellPrice}
-                        onChange={(e) => setFormData({ ...formData, sellPrice: Number(e.target.value) })}
-                        className={`w-full pl-9 pr-3 py-2 border rounded-xl text-xs font-bold ${
-                          !isOwnerOrSuper
-                            ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
-                            : 'border-slate-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500'
-                        }`}
-                        title={!isOwnerOrSuper ? 'Terkunci: Hanya Owner / Super Admin yang dapat mengubah harga jual' : ''}
-                      />
-                    </div>
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  {!editingProduct && (
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Stok Awal Fisik
-                      </label>
-                      <input
-                        id="input-product-stock"
-                        type="number"
-                        min="0"
-                        value={formData.stock}
-                        onChange={(e) => setFormData({ ...formData, stock: Number(e.target.value) })}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                      />
-                    </div>
-                  )}
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
+                            <span>Harga Modal (HPP) <span className="text-rose-500">*</span></span>
+                            {!canEditPriceAccess && (
+                              <span className="text-[10px] font-bold text-amber-700 flex items-center gap-0.5">
+                                🔒 Terkunci
+                              </span>
+                            )}
+                          </label>
+                          <div className="relative">
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-bold">Rp</span>
+                            <input
+                              id="input-product-cost"
+                              type="number"
+                              min="0"
+                              disabled={!canEditPriceAccess}
+                              value={formData.costPrice}
+                              onChange={(e) => setFormData({ ...formData, costPrice: Number(e.target.value) })}
+                              className={`w-full pl-9 pr-3 py-2 border rounded-xl text-xs font-bold ${
+                                !canEditPriceAccess
+                                  ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+                                  : 'border-slate-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500'
+                              }`}
+                              title={!canEditPriceAccess ? 'Izin edit harga tidak aktif pada akun ini' : ''}
+                            />
+                          </div>
+                        </div>
 
-                  <div className={editingProduct ? 'col-span-2' : ''}>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Stok Minimum (Alert Restock)
-                    </label>
-                    <input
-                      id="input-product-minstock"
-                      type="number"
-                      min="1"
-                      value={formData.minStock}
-                      onChange={(e) => setFormData({ ...formData, minStock: Number(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                    />
-                  </div>
-                </div>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
+                            <span>Harga Jual (Add-on) <span className="text-rose-500">*</span></span>
+                            {!canEditPriceAccess && (
+                              <span className="text-[10px] font-bold text-amber-700 flex items-center gap-0.5">
+                                🔒 Terkunci
+                              </span>
+                            )}
+                          </label>
+                          <div className="relative">
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-bold">Rp</span>
+                            <input
+                              id="input-product-sell"
+                              type="number"
+                              min="0"
+                              disabled={!canEditPriceAccess}
+                              value={formData.sellPrice}
+                              onChange={(e) => setFormData({ ...formData, sellPrice: Number(e.target.value) })}
+                              className={`w-full pl-9 pr-3 py-2 border rounded-xl text-xs font-bold ${
+                                !canEditPriceAccess
+                                  ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+                                  : 'border-slate-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500'
+                              }`}
+                              title={!canEditPriceAccess ? 'Izin edit harga tidak aktif pada akun ini' : ''}
+                            />
+                          </div>
+                        </div>
+                      </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Deskripsi / Catatan Pemakaian Khitan
-                  </label>
-                  <textarea
-                    id="input-product-desc"
-                    rows={2}
-                    value={formData.description}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    placeholder="Keterangan aturan pakai atau informasi produk..."
-                    className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                  />
-                </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        {!editingProduct && (
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 mb-1">
+                              Stok Awal Fisik
+                            </label>
+                            <input
+                              id="input-product-stock"
+                              type="number"
+                              min="0"
+                              value={formData.stock}
+                              onChange={(e) => setFormData({ ...formData, stock: Number(e.target.value) })}
+                              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                            />
+                          </div>
+                        )}
+
+                        <div className={editingProduct ? 'col-span-2' : ''}>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            Stok Minimum (Alert Restock)
+                          </label>
+                          <input
+                            id="input-product-minstock"
+                            type="number"
+                            min="1"
+                            disabled={infoDisabled}
+                            value={formData.minStock}
+                            onChange={(e) => setFormData({ ...formData, minStock: Number(e.target.value) })}
+                            className={`w-full px-3 py-2 border rounded-xl text-xs font-bold focus:outline-none ${
+                              infoDisabled
+                                ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+                                : 'border-slate-300 text-slate-800 focus:ring-2 focus:ring-sky-500'
+                            }`}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Deskripsi / Catatan Pemakaian Khitan
+                        </label>
+                        <textarea
+                          id="input-product-desc"
+                          rows={2}
+                          disabled={infoDisabled}
+                          value={formData.description}
+                          onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                          placeholder="Keterangan aturan pakai atau informasi produk..."
+                          className={`w-full px-3.5 py-2 border rounded-xl text-xs font-medium focus:outline-none ${
+                            infoDisabled
+                              ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+                              : 'border-slate-300 text-slate-800 focus:ring-2 focus:ring-sky-500'
+                          }`}
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="px-6 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2 shrink-0">
@@ -1667,15 +1783,27 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={() => setAdjustmentData({ ...adjustmentData, movementType: 'IN' })}
-                    className={`py-2 px-2.5 rounded-xl border text-xs font-bold flex flex-col items-center gap-1 transition-all cursor-pointer ${
-                      adjustmentData.movementType === 'IN'
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
-                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    disabled={!canUpdateStockAccess}
+                    onClick={() => {
+                      if (canUpdateStockAccess) {
+                        setAdjustmentData({ ...adjustmentData, movementType: 'IN' });
+                      }
+                    }}
+                    title={!canUpdateStockAccess ? 'Terkunci: Memerlukan izin Update & Tambah Stok' : 'Barang Masuk / Tambah Stok'}
+                    className={`py-2 px-2.5 rounded-xl border text-xs font-bold flex flex-col items-center gap-1 transition-all ${
+                      !canUpdateStockAccess
+                        ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-70'
+                        : adjustmentData.movementType === 'IN'
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800 cursor-pointer'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer'
                     }`}
                   >
-                    <ArrowDownRight className="w-4 h-4 text-emerald-600" />
-                    <span>Barang Masuk</span>
+                    {canUpdateStockAccess ? (
+                      <ArrowDownRight className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <Lock className="w-4 h-4 text-slate-400" />
+                    )}
+                    <span>{canUpdateStockAccess ? 'Barang Masuk' : 'Masuk (Terkunci)'}</span>
                   </button>
 
                   <button
@@ -1739,6 +1867,11 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
                         ? 0
                         : adjustingProduct.stock
                       : 1
+                  }
+                  max={
+                    adjustmentData.movementType === 'ADJUSTMENT' && !canUpdateStockAccess
+                      ? adjustingProduct.stock
+                      : undefined
                   }
                   required
                   value={adjustmentData.quantity}
@@ -2092,6 +2225,58 @@ export const ProductStockView: React.FC<ProductStockViewProps> = ({ onNavigate }
                   </table>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Konfirmasi Hapus Barang / Produk */}
+      {deletingProduct && canDeleteProductAccess && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-rose-50/80">
+              <h3 className="font-black text-base text-rose-950 flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-rose-600" />
+                Hapus Barang / Produk?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeletingProduct(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Produk berikut akan dinonaktifkan dari daftar inventaris aktif (riwayat mutasi sebelumnya tetap tersimpan di audit trail).
+              </p>
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1 text-xs">
+                <div className="font-mono text-[11px] font-bold text-sky-800">{deletingProduct.sku}</div>
+                <div className="font-black text-sm text-slate-900">{deletingProduct.name}</div>
+                <div className="text-slate-500">
+                  Stok saat ini: <strong className="text-slate-800">{deletingProduct.stock} {deletingProduct.unit}</strong>
+                </div>
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeletingProduct(null)}
+                  disabled={isDeletingProduct}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  id="btn-confirm-delete-product"
+                  type="button"
+                  disabled={isDeletingProduct}
+                  onClick={handleConfirmDeleteProduct}
+                  className="px-5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+                >
+                  {isDeletingProduct ? 'Menghapus...' : 'Ya, Hapus Produk'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

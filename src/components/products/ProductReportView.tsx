@@ -25,6 +25,7 @@ import {
   FileSpreadsheet,
   Gift,
   Eye,
+  Download,
 } from 'lucide-react';
 import { NanoMasterLogo, PrintReportIcon } from '../common/PrintIcons';
 import { ProductReportPrintModal } from './ProductReportPrintModal';
@@ -32,6 +33,8 @@ import {
   generateProductReportHtml,
   executeIframePrint,
 } from '../../utils/productReportPrintHelper';
+import { downloadElementAsPdf } from '../../utils/pdfHelper';
+import { downloadCsv, CsvCell } from '../../utils/csvHelper';
 import { canViewRevenueAndProfit } from '../../utils/permissionUtils';
 
 interface ProductReportItem {
@@ -124,7 +127,7 @@ interface ProductReportViewProps {
 }
 
 export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate }) => {
-  const { settings, currentUser, getHeaders, branches, activeBranchCode } = useClinic();
+  const { settings, currentUser, getHeaders, branches, activeBranchCode, showToast } = useClinic();
 
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
   const currentYear = useMemo(() => new Date().getFullYear(), []);
@@ -153,6 +156,7 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
   const [activeTab, setActiveTab] = useState<ViewTab>('REKAP');
   const [printScope, setPrintScope] = useState<'ALL' | 'REKAP' | 'TRANSAKSI'>('ALL');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
 
   // Report Data State
   const [reportData, setReportData] = useState<{
@@ -284,6 +288,194 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
     }
   };
 
+  const handleDownloadPdf = async () => {
+    if (!reportData) {
+      showToast('Data laporan stok belum dimuat.', 'info');
+      return;
+    }
+    try {
+      setIsDownloadingPdf(true);
+      showToast('Menyiapkan berkas PDF Laporan Pengeluaran Stok...', 'info');
+      const scopeSlug = activeTab === 'REKAP' ? 'Rekap_SKU' : activeTab === 'TRANSAKSI' ? 'Rincian_Transaksi' : 'Lengkap';
+      const periodSlug = periodLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+      const filename = `Laporan_Stok_${scopeSlug}_${periodSlug}.pdf`;
+      const res = await downloadElementAsPdf('product-report-export-document', {
+        filename,
+        margin: [8, 8, 8, 8],
+        format: 'a4',
+        orientation: 'landscape',
+        scale: 2,
+      });
+      if (res.success) {
+        showToast('Laporan stok berhasil diunduh dalam format PDF!', 'success');
+      } else {
+        showToast('Gagal mengunduh PDF: ' + (res.error || 'Terjadi kesalahan sistem'), 'error');
+      }
+    } catch (err: any) {
+      showToast('Gagal mengunduh PDF: ' + (err.message || String(err)), 'error');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (!reportData) {
+      showToast('Data laporan stok belum dimuat.', 'info');
+      return;
+    }
+    const includeRekap = activeTab === 'REKAP' || activeTab === 'ALL';
+    const includeTransaksi = activeTab === 'TRANSAKSI' || activeTab === 'ALL';
+    if (
+      (includeRekap && !includeTransaksi && filteredItems.length === 0) ||
+      (includeTransaksi && !includeRekap && filteredTransactions.length === 0) ||
+      (includeRekap && includeTransaksi && filteredItems.length === 0 && filteredTransactions.length === 0)
+    ) {
+      showToast('Tidak ada data pengeluaran stok pada filter terpilih untuk diekspor.', 'info');
+      return;
+    }
+
+    const clinicName = settings?.clinicName || 'NANO CIRCUMCISION CLINIC';
+    const userName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin Logistik';
+    const exportedAt = new Date().toLocaleString('id-ID');
+    const maskVal = (val: number): CsvCell => (canSeeFinancials ? val : 'Terkunci (Khusus Owner)');
+
+    const rows: CsvCell[][] = [
+      ['KLINIK', clinicName],
+      ['LAPORAN', 'LAPORAN PENGELUARAN STOK & PEMAKAIAN BARANG'],
+      ['PERIODE', periodLabel],
+      ['CABANG', selectedBranch || activeBranchCode || 'ALL'],
+      ['KATEGORI', selectedCategory === 'ALL' ? 'Semua Kategori' : selectedCategory],
+      ['TIPE DISTRIBUSI', selectedItemType === 'ALL' ? 'Semua (Included + Add-on + Mutasi)' : selectedItemType],
+      ['STATUS FISIK STOK', stockStatus === 'ALL' ? 'Semua Status' : stockStatus],
+      ['PENCARIAN', searchQuery.trim() || '-'],
+      ['TAMPILAN DIEKSPOR', activeTab === 'REKAP' ? 'Rekapitulasi Per Produk' : activeTab === 'TRANSAKSI' ? 'Rincian Transaksi' : 'Rekap & Rincian Transaksi'],
+      ['PETUGAS EKSPOR', userName],
+      ['WAKTU EKSPOR', exportedAt],
+      [],
+      ['RINGKASAN INDIKATOR PENGELUARAN STOK', 'NILAI'],
+      ['Total Fisik Keluar (Unit)', summary.totalQtyDisbursed],
+      ['Total Sudah Terpotong Stok (Unit)', summary.totalQtyDeducted ?? summary.totalQtyDisbursed],
+      ['Total Pending Tindakan (Unit)', summary.totalQtyPending ?? 0],
+      ['Qty Included Paket Sunat (Unit)', summary.totalQtyIncluded],
+      ['Qty Add-on Berbayar Kasir (Unit)', summary.totalQtyAddon],
+      ['Qty Mutasi Keluar Gudang (Unit)', summary.totalQtyManualOut ?? 0],
+      ['Total Omzet Penjualan Add-on (Rp)', maskVal(summary.totalRevenueAddons)],
+      ['Total Beban Modal HPP (Rp)', maskVal(summary.totalProductHpp)],
+      ['Total Laba Kotor Add-on (Rp)', maskVal(summary.totalGrossProfitAddons)],
+      ['Margin Laba Kotor Add-on (%)', canSeeFinancials ? `${marginPercentage}%` : 'Terkunci (Khusus Owner)'],
+      [],
+    ];
+
+    if (includeRekap) {
+      rows.push(['I. REKAPITULASI PEMAKAIAN & PENJUALAN PER PRODUK (SKU)']);
+      rows.push([
+        'No',
+        'Kode SKU',
+        'Nama Produk',
+        'Ukuran',
+        'Kategori',
+        'Satuan',
+        'Stok Sisa',
+        'Qty Included',
+        'Qty Add-on',
+        'Total Fisik Keluar',
+        'HPP Modal (Rp)',
+        'Harga Jual (Rp)',
+        'Total Omzet Add-on (Rp)',
+        'Total Beban HPP (Rp)',
+        'Laba Add-on (Rp)',
+      ]);
+
+      filteredItems.forEach((item, idx) => {
+        const celanaSize = getCelanaSize(item);
+        rows.push([
+          idx + 1,
+          item.productSku,
+          item.productName,
+          celanaSize ? `Ukuran ${celanaSize}` : '-',
+          item.category,
+          item.unit,
+          item.currentStock,
+          item.qtyIncluded,
+          item.qtyAddon,
+          item.qtyTotal,
+          maskVal(item.costPrice),
+          item.sellPrice,
+          maskVal(item.totalRevenue),
+          maskVal(item.totalCost),
+          maskVal(item.estimatedProfit),
+        ]);
+      });
+      rows.push([]);
+    }
+
+    if (includeTransaksi) {
+      rows.push(['II. BUKU LOG RINCIAN TRANSAKSI PENJUALAN & PENGELUARAN BARANG']);
+      rows.push([
+        'No',
+        'Tanggal Transaksi',
+        'No. Booking',
+        'No. Invoice',
+        'Nama Pasien',
+        'Usia',
+        'Paket Sunat',
+        'Kategori Pasien',
+        'Kode SKU',
+        'Nama Produk',
+        'Ukuran',
+        'Kategori',
+        'Tipe Distribusi',
+        'Qty',
+        'Satuan',
+        'Harga Jual Satuan (Rp)',
+        'Diskon (Rp)',
+        'Total Tagihan (Rp)',
+        'Status Potong Stok',
+        'Catatan',
+      ]);
+
+      filteredTransactions.forEach((txn, idx) => {
+        const celanaSize = getCelanaSize(txn);
+        rows.push([
+          idx + 1,
+          txn.date,
+          txn.bookingNumber,
+          txn.invoiceNumber,
+          txn.patientName,
+          txn.patientAge || '-',
+          txn.packageName || 'Paket Sunat',
+          txn.patientCategory || 'Reguler',
+          txn.productSku,
+          txn.productName,
+          celanaSize ? `Ukuran ${celanaSize}` : '-',
+          txn.category,
+          txn.itemType === 'ADDON'
+            ? 'Add-on Berbayar'
+            : txn.itemType === 'MANUAL_OUT'
+            ? 'Mutasi Keluar'
+            : 'Included Paket',
+          txn.quantity,
+          txn.unit,
+          txn.sellPrice,
+          txn.discountAmount || 0,
+          maskVal(txn.totalAmount),
+          txn.isStockDeducted ? `Terpotong (-${txn.quantity})` : 'Pending Tindakan',
+          txn.notes || '',
+        ]);
+      });
+    }
+
+    const scopeSlug = activeTab === 'REKAP' ? 'Rekap_SKU' : activeTab === 'TRANSAKSI' ? 'Rincian_Transaksi' : 'Lengkap';
+    const periodSlug = periodLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const filename = `Laporan_Stok_${scopeSlug}_${periodSlug}.csv`;
+    const res = downloadCsv(filename, rows);
+    if (res.success) {
+      showToast(`Laporan CSV stok berhasil diunduh (${res.filename})!`, 'success');
+    } else {
+      showToast('Gagal mengekspor CSV: ' + (res.error || 'Terjadi kesalahan sistem'), 'error');
+    }
+  };
+
   const summary = reportData?.summary || {
     totalItems: 0,
     totalQtyDisbursed: 0,
@@ -339,10 +531,11 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
     <div className="space-y-6 animate-fadeIn pb-12">
       {/* Background Page Content: Hidden during print when modal is open to avoid duplicate sheets */}
       <div className={`space-y-6 ${isPrintModalOpen ? 'print:hidden' : ''}`}>
+        <div id="product-report-export-document" className="space-y-6">
         {/* ========================================================================= */}
-        {/* PRINTABLE OFFICIAL KOP SURAT (Only visible in Print)                      */}
+        {/* PRINTABLE OFFICIAL KOP SURAT (Visible in Print & PDF Export)              */}
         {/* ========================================================================= */}
-        <div className="hidden print:block mb-4">
+        <div data-pdf-show="block" className="hidden print:block mb-4">
         <div className="flex items-center justify-between pb-3 border-b-2 border-slate-900">
           <div className="flex items-center gap-4">
             <NanoMasterLogo
@@ -499,16 +692,29 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
             </button>
           </div>
 
+          {/* Direct PDF Download */}
+          <button
+            type="button"
+            id="btn-quick-export-pdf"
+            disabled={isDownloadingPdf}
+            onClick={handleDownloadPdf}
+            className="px-3.5 py-2.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs disabled:opacity-50"
+            title="Unduh langsung laporan aktif sebagai file PDF"
+          >
+            <Download className="w-4 h-4" />
+            <span>{isDownloadingPdf ? 'Mengunduh...' : 'Download PDF'}</span>
+          </button>
+
           {/* Direct CSV Download */}
           <button
             type="button"
             id="btn-quick-export-csv"
-            onClick={() => handleOpenPreviewModal('ALL')}
-            className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs"
-            title="Buka dialog ekspor atau cetak"
+            onClick={handleExportCsv}
+            className="px-3.5 py-2.5 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer shadow-xs"
+            title="Unduh langsung laporan aktif dalam format CSV (Excel / Google Sheets)"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-            <span>Ekspor CSV</span>
+            <span>Export CSV</span>
           </button>
 
           {/* Refresh Data */}
@@ -1228,9 +1434,9 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
         </div>
 
       {/* ========================================================================= */}
-      {/* PRINT OFFICIAL SIGNATURE BLOCK (Only visible in Print)                    */}
+      {/* PRINT OFFICIAL SIGNATURE BLOCK (Visible in Print & PDF Export)            */}
       {/* ========================================================================= */}
-      <div className="hidden print:block mt-8 pt-4 border-t border-slate-300">
+      <div data-pdf-show="block" className="hidden print:block mt-8 pt-4 border-t border-slate-300">
         <div className="grid grid-cols-2 gap-8 text-center text-xs">
           {/* Kolom Kiri: Petugas Farmasi / Logistik */}
           <div className="flex flex-col justify-between h-32">
@@ -1263,6 +1469,7 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
           </div>
         </div>
       </div>
+        </div>
       </div>
 
       {/* ========================================================================= */}

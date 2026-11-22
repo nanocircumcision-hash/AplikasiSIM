@@ -67,8 +67,36 @@ export const AVAILABLE_MENU_PERMISSIONS: MenuPermissionItem[] = [
     id: 'products',
     label: 'Stok Obat, Celana Sunat & Alkes',
     category: 'Keuangan',
-    description: 'Katalog stok obat, celana sunat, dan alkes. Staff/Admin dapat input penambahan stok (+ Stok Masuk). Pengaturan harga terkunci khusus Owner/Super Admin.',
+    description: 'Akses melihat katalog stok obat, celana sunat, alkes, dan riwayat mutasi inventaris.',
     defaultRoles: ['owner', 'super_admin', 'admin', 'staff', 'doctor'],
+  },
+  {
+    id: 'products.create',
+    label: 'Tambah Barang / Produk Baru',
+    category: 'Keuangan',
+    description: 'Izin mendaftarkan produk, obat, celana sunat, atau alkes baru ke dalam master katalog.',
+    defaultRoles: ['owner', 'super_admin', 'admin'],
+  },
+  {
+    id: 'products.edit',
+    label: 'Edit Nama & Info Barang / Produk',
+    category: 'Keuangan',
+    description: 'Izin mengubah nama barang, kategori, satuan, merek, deskripsi, dan batas stok minimum produk.',
+    defaultRoles: ['owner', 'super_admin', 'admin'],
+  },
+  {
+    id: 'products.edit_price',
+    label: 'Edit Harga Modal (HPP) & Harga Jual Barang',
+    category: 'Keuangan',
+    description: 'Izin mengubah harga modal (HPP) dan harga jual add-on obat/produk. Dapat diberikan kepada akun pilihan Owner/Super Admin.',
+    defaultRoles: ['owner', 'super_admin'],
+  },
+  {
+    id: 'products.update_stock',
+    label: 'Update & Tambah Stok Barang / Obat',
+    category: 'Keuangan',
+    description: 'Izin menambah stok masuk (+ Restock), penyesuaian naik opname, atur stok celana sunat, dan sinkronisasi katalog.',
+    defaultRoles: ['owner', 'super_admin', 'admin', 'staff'],
   },
   {
     id: 'stock_reduction',
@@ -76,6 +104,13 @@ export const AVAILABLE_MENU_PERMISSIONS: MenuPermissionItem[] = [
     category: 'Keuangan',
     description: 'Izin sensitif untuk mengurangi stok obat/produk manual (Barang Keluar, Rusak, Kadaluwarsa, atau Opname Turun). Khusus Owner & pengguna yang diberi akses.',
     defaultRoles: ['owner', 'super_admin'],
+  },
+  {
+    id: 'products.delete',
+    label: 'Hapus Barang / Produk',
+    category: 'Keuangan',
+    description: 'Izin menonaktifkan atau menghapus data barang/produk dari daftar inventaris aktif klinik.',
+    defaultRoles: ['owner', 'super_admin', 'admin'],
   },
   {
     id: 'product-reports',
@@ -182,13 +217,13 @@ export function getDefaultPermissionsForRole(role: UserRole): string[] {
     return ALL_MENU_IDS;
   }
   if (role === 'admin') {
-    return ALL_MENU_IDS.filter((id) => id !== 'stock_reduction');
+    return ALL_MENU_IDS.filter((id) => id !== 'stock_reduction' && id !== 'products.edit_price');
   }
   if (role === 'doctor') {
     return ['dashboard', 'patients', 'bookings', 'procedures', 'doctor-fees', 'products'];
   }
   if (role === 'staff') {
-    return ['dashboard', 'patients', 'bookings', 'procedures', 'cashier', 'products', 'product-reports'];
+    return ['dashboard', 'patients', 'bookings', 'procedures', 'cashier', 'products', 'products.update_stock', 'product-reports'];
   }
   return ['dashboard'];
 }
@@ -196,13 +231,13 @@ export function getDefaultPermissionsForRole(role: UserRole): string[] {
 export function getUserEffectivePermissions(user: User | null): string[] {
   if (!user) return [];
 
-  // Owner always gets full permissions including Omset & Keuntungan
-  if (user.role === 'owner') {
+  // Owner & Super Admin always get full permissions
+  if (user.role === 'owner' || user.role === 'super_admin') {
     return ALL_MENU_IDS;
   }
 
-  // Super users (admin, super_admin)
-  if (user.role === 'super_admin' || user.role === 'admin') {
+  // Admin: use custom explicit permissions when configured, otherwise role default
+  if (user.role === 'admin') {
     if (user.permissions && Array.isArray(user.permissions) && user.permissions.length > 0) {
       const merged = new Set([...user.permissions, 'branches', 'settings', 'dashboard']);
       return Array.from(merged);
@@ -217,6 +252,12 @@ export function getUserEffectivePermissions(user: User | null): string[] {
 
   // Fallback to role defaults
   return getDefaultPermissionsForRole(user.role);
+}
+
+export function isPrivilegedOwnerOrSuper(user: User | null): boolean {
+  if (!user) return false;
+  const role = (user.role || '').toLowerCase();
+  return role === 'owner' || role === 'super_admin' || role === 'superadmin' || role === 'master';
 }
 
 export function canViewRevenueAndProfit(user: User | null): boolean {
@@ -238,32 +279,65 @@ export function canViewRevenueAndProfit(user: User | null): boolean {
 
 export function canReduceStock(user: User | null): boolean {
   if (!user) return false;
-  const role = (user.role || '').toLowerCase();
-  if (role === 'owner' || role === 'super_admin' || role === 'superadmin' || role === 'master') {
+  if (isPrivilegedOwnerOrSuper(user)) {
     return true;
   }
-  const permissions = user.permissions || [];
+  const permissions = getUserEffectivePermissions(user);
   return (
     permissions.includes('stock_reduction') ||
     permissions.includes('products.reduce')
   );
 }
 
+export function canCreateProduct(user: User | null): boolean {
+  if (!user) return false;
+  if (isPrivilegedOwnerOrSuper(user)) return true;
+  const permissions = getUserEffectivePermissions(user);
+  return permissions.includes('products.create');
+}
+
+export function canEditProduct(user: User | null): boolean {
+  if (!user) return false;
+  if (isPrivilegedOwnerOrSuper(user)) return true;
+  const permissions = getUserEffectivePermissions(user);
+  return permissions.includes('products.edit');
+}
+
+export function canEditProductPrice(user: User | null): boolean {
+  if (!user) return false;
+  if (isPrivilegedOwnerOrSuper(user)) return true;
+  const permissions = getUserEffectivePermissions(user);
+  return permissions.includes('products.edit_price');
+}
+
+export function canUpdateProductStock(user: User | null): boolean {
+  if (!user) return false;
+  if (isPrivilegedOwnerOrSuper(user)) return true;
+  const permissions = getUserEffectivePermissions(user);
+  return permissions.includes('products.update_stock');
+}
+
+export function canDeleteProduct(user: User | null): boolean {
+  if (!user) return false;
+  if (isPrivilegedOwnerOrSuper(user)) return true;
+  const permissions = getUserEffectivePermissions(user);
+  return permissions.includes('products.delete');
+}
+
 export function hasMenuPermission(user: User | null, menuId: string): boolean {
   if (!user) return false;
 
-  // If checking financial revenue & profit access specifically
-  if (menuId === 'view_revenue_profit') {
-    return canViewRevenueAndProfit(user);
-  }
-
-  // If checking manual stock reduction access specifically
-  if (menuId === 'stock_reduction') {
-    return canReduceStock(user);
-  }
+  // Specific capability checks
+  if (menuId === 'view_revenue_profit') return canViewRevenueAndProfit(user);
+  if (menuId === 'stock_reduction') return canReduceStock(user);
+  if (menuId === 'products.create') return canCreateProduct(user);
+  if (menuId === 'products.edit') return canEditProduct(user);
+  if (menuId === 'products.edit_price') return canEditProductPrice(user);
+  if (menuId === 'products.update_stock') return canUpdateProductStock(user);
+  if (menuId === 'products.delete') return canDeleteProduct(user);
 
   // Super Admin & Owner always have access to branches and core admin modules
-  if (user.role === 'admin' || user.role === 'owner') {
+  if (user.role === 'admin' || user.role === 'owner' || user.role === 'super_admin') {
     if (menuId === 'branches' || menuId === 'settings' || menuId === 'dashboard') {
       return true;
     }
@@ -278,7 +352,7 @@ export function hasMenuPermission(user: User | null, menuId: string): boolean {
   }
 
   // Admin and owner with empty custom array get full access
-  if ((user.role === 'admin' || user.role === 'owner') && (!user.permissions || user.permissions.length === 0)) {
+  if ((user.role === 'admin' || user.role === 'owner' || user.role === 'super_admin') && (!user.permissions || user.permissions.length === 0)) {
     return true;
   }
 

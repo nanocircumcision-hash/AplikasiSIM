@@ -109,6 +109,13 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
     setIsPaymentModalOpen(true);
   };
 
+  const activeCashierName =
+    currentUser?.fullName ||
+    currentUser?.name ||
+    currentUser?.username ||
+    currentUser?.email ||
+    'Kasir / Admin';
+
   const handleOpenDpReceipt = (inv: Invoice) => {
     const latestDpPayment = inv.payments && inv.payments.length > 0
       ? inv.payments[inv.payments.length - 1]
@@ -136,7 +143,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
       paymentMethod: latestDpPayment?.paymentMethod || 'TRANSFER',
       notes: inv.notes || undefined,
       branchCode: inv.branchCode || activeBranchCode || 'PUSAT',
-      cashierName: currentUser?.fullName || currentUser?.name || currentUser?.username || 'Kasir / Admin',
+      cashierName: activeCashierName,
       patientPhone: inv.guardianPhone || linkedBooking?.guardianPhone || undefined,
     });
   };
@@ -898,7 +905,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                         <div className="font-bold text-slate-900 mt-0.5">Petugas Kasir / Administrasi</div>
                         <div className="h-10" /> {/* Area TTD / Cap Stempel */}
                         <div className="font-bold text-slate-950 border-t border-dotted border-slate-400 pt-0.5 inline-block px-4">
-                          ( {currentUser?.fullName || 'Kasir Nano Circumcision'} )
+                          ( {activeCashierName} )
                         </div>
                       </div>
                     </div>
@@ -1001,7 +1008,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                   <div className="text-center pt-3 text-[9.5px] text-slate-600 space-y-1">
                     <p className="font-bold">*** TERIMA KASIH ***</p>
                     <p className="italic">{settings.invoiceFooter || 'Semoga Ananda lekas pulih dan sehat selalu.'}</p>
-                    <p className="text-[8.5px] text-slate-400">Kasir: {currentUser?.fullName || 'Admin'}</p>
+                    <p className="text-[8.5px] text-slate-400">Kasir: {activeCashierName}</p>
                   </div>
                 </div>
               );

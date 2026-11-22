@@ -120,6 +120,7 @@ interface ClinicContextType {
   updateClinicSettings: (settings: Partial<ClinicSettings>) => Promise<{ success: boolean; error?: string }>;
   createProduct: (data: any) => Promise<{ success: boolean; error?: string; product?: Product }>;
   updateProduct: (id: number, data: any) => Promise<{ success: boolean; error?: string }>;
+  deleteProduct: (id: number) => Promise<{ success: boolean; error?: string }>;
   adjustStock: (id: number, data: any) => Promise<{ success: boolean; error?: string }>;
   savePackageItem: (data: any) => Promise<{ success: boolean; error?: string }>;
   deletePackageItem: (id: number) => Promise<{ success: boolean; error?: string }>;
@@ -401,7 +402,50 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (Array.isArray(empFeesRes)) setEmployeeFees(empFeesRes);
       if (Array.isArray(empOvertimesRes)) setEmployeeOvertimes(empOvertimesRes);
       if (Array.isArray(payRes)) setPayrolls(payRes);
-      if (Array.isArray(usersRes)) setUsersList(usersRes);
+      if (Array.isArray(usersRes)) {
+        setUsersList(usersRes);
+        setCurrentUser((prev) => {
+          if (!prev) return prev;
+          const fresh = usersRes.find(
+            (u: any) =>
+              (prev.dbId !== undefined && Number(u.id) === Number(prev.dbId)) ||
+              (prev.uid && u.uid === prev.uid) ||
+              (prev.id && (u.uid === prev.id || Number(u.id) === Number(prev.id))) ||
+              (prev.email && u.email && u.email.toLowerCase() === prev.email.toLowerCase())
+          );
+          if (!fresh) return prev;
+          const freshPerms = Array.isArray(fresh.permissions) ? fresh.permissions : [];
+          const prevPerms = Array.isArray(prev.permissions) ? prev.permissions : [];
+          const permsChanged =
+            freshPerms.length !== prevPerms.length ||
+            freshPerms.some((p: string, idx: number) => p !== prevPerms[idx]);
+          const nextBranch = fresh.branchCode || prev.branchCode || 'PUSAT';
+          if (
+            fresh.fullName === prev.fullName &&
+            fresh.role === prev.role &&
+            nextBranch === (prev.branchCode || 'PUSAT') &&
+            !permsChanged
+          ) {
+            return prev;
+          }
+          const updated: User = {
+            ...prev,
+            dbId: Number(fresh.id) || prev.dbId,
+            fullName: fresh.fullName || prev.fullName,
+            role: fresh.role || prev.role,
+            branchCode: nextBranch,
+            permissions: freshPerms,
+          };
+          if (typeof window !== 'undefined') {
+            try {
+              sessionStorage.setItem('clinic_user_session', JSON.stringify(updated));
+            } catch {
+              // ignore storage errors
+            }
+          }
+          return updated;
+        });
+      }
       if (Array.isArray(auditRes)) setAuditLogs(auditRes);
       if (Array.isArray(branchesRes)) setBranches(branchesRes);
     } catch (error) {
@@ -1355,6 +1399,25 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
+  const deleteProduct = async (id: number) => {
+    try {
+      const res = await fetch(`/api/products/${id}`, {
+        method: 'DELETE',
+        headers: getHeaders(),
+      });
+      const result = await res.json();
+      if (!res.ok) {
+        showToast(result.error || 'Gagal menghapus produk', 'error');
+        return { success: false, error: result.error };
+      }
+      showToast(result.message || 'Produk berhasil dihapus dari katalog aktif', 'success');
+      await refreshAllData();
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  };
+
   const adjustStock = async (id: number, data: any) => {
     try {
       const res = await fetch(`/api/products/${id}/adjust-stock`, {
@@ -1939,6 +2002,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updateClinicSettings,
         createProduct,
         updateProduct,
+        deleteProduct,
         adjustStock,
         savePackageItem,
         deletePackageItem,
