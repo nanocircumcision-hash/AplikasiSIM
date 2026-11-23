@@ -15,7 +15,7 @@
  * 3. Direct In-Page Print Isolation with automatic cleanup
  */
 
-export type PrintPaperSize = 'A4' | 'A4-Landscape' | 'POS-58' | 'POS-80';
+export type PrintPaperSize = 'A4' | 'A4-Landscape' | 'F4' | 'POS-58' | 'POS-80';
 
 export interface PrintOptions {
   title?: string;
@@ -32,6 +32,8 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
   const pageMarginRule = 
     paperSize === 'A4-Landscape'
       ? '@page { size: A4 landscape; margin: 8mm 10mm 8mm 10mm; }'
+      : paperSize === 'F4'
+      ? '@page { size: 215mm 330mm portrait; margin: 9mm 12mm 10mm 12mm; }'
       : paperSize === 'POS-58'
       ? '@page { size: 58mm auto; margin: 2mm 2mm 2mm 2mm; }'
       : paperSize === 'POS-80'
@@ -65,7 +67,7 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
         min-height: 100vh;
       }
       .screen-container {
-        max-width: ${paperSize === 'A4-Landscape' ? '297mm' : paperSize.startsWith('POS') ? '82mm' : '210mm'};
+        max-width: ${paperSize === 'A4-Landscape' ? '297mm' : paperSize === 'F4' ? '215mm' : paperSize.startsWith('POS') ? '82mm' : '210mm'};
         margin: 0 auto;
         background: #ffffff;
         box-shadow: none;
@@ -186,7 +188,7 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
       break-after: avoid !important;
       border: none !important;
       box-shadow: none !important;
-      overflow: hidden !important;
+      overflow: visible !important;
     }
 
     /* POS Thermal Printing (58mm / 80mm) */
@@ -226,8 +228,150 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
       display: inline-block !important;
     }
 
+    /* Informed Consent Kop Surat: keep tight without extra spacing */
+    .consent-kop-header {
+      display: flex !important;
+      align-items: center !important;
+      gap: 14px !important;
+      padding-bottom: 8px !important;
+      margin-bottom: 0 !important;
+      border-bottom: 2px solid #0f172a !important;
+    }
+    .consent-kop-header h1 {
+      font-size: 17px !important;
+      line-height: 1.15 !important;
+      margin: 0 !important;
+    }
+    .consent-kop-header h2 {
+      font-size: 11px !important;
+      line-height: 1.2 !important;
+      margin: 2px 0 0 0 !important;
+    }
+    .consent-kop-header p {
+      font-size: 10.5px !important;
+      line-height: 1.25 !important;
+      margin: 1px 0 0 0 !important;
+    }
+
+    /* Informed Consent F4 / Legal Body Typography & Proper Spacing (Body Only) */
+    .consent-body-1page {
+      margin-top: 12px !important;
+      font-size: 12.5px !important;
+      line-height: 1.65 !important;
+      color: #0f172a !important;
+    }
+    .consent-body-p1 {
+      margin-top: 14px !important;
+      font-size: 13.5px !important;
+      line-height: 1.75 !important;
+      color: #0f172a !important;
+    }
+    .consent-body-p2 {
+      margin-top: 18px !important;
+      font-size: 14px !important;
+      line-height: 1.85 !important;
+      color: #0f172a !important;
+    }
+    .consent-body-p3 {
+      margin-top: 12px !important;
+      font-size: 12.5px !important;
+      line-height: 1.55 !important;
+      color: #0f172a !important;
+    }
+    .consent-doc-title {
+      text-align: center !important;
+      margin: 12px 0 14px 0 !important;
+    }
+    .consent-doc-title h3 {
+      font-size: 16px !important;
+      font-weight: 900 !important;
+      margin: 0 !important;
+      letter-spacing: 0.04em !important;
+      text-transform: uppercase !important;
+    }
+    .consent-doc-title p {
+      font-size: 11.5px !important;
+      margin: 4px 0 0 0 !important;
+    }
+    .consent-box {
+      border: 1px solid #0f172a !important;
+      border-radius: 3px !important;
+      padding: 12px 14px !important;
+      margin: 12px 0 14px 0 !important;
+    }
+    .consent-section-heading {
+      font-size: 12px !important;
+      font-weight: 900 !important;
+      text-transform: uppercase !important;
+      border-bottom: 1px solid #cbd5e1 !important;
+      padding-bottom: 4px !important;
+      margin-bottom: 8px !important;
+    }
+    .consent-ol {
+      list-style-type: decimal !important;
+      padding-left: 22px !important;
+      margin: 8px 0 !important;
+    }
+    .consent-ol > li {
+      display: list-item !important;
+      margin-bottom: 7px !important;
+    }
+    .consent-ol-p1 {
+      list-style-type: decimal !important;
+      padding-left: 24px !important;
+      margin: 10px 0 !important;
+    }
+    .consent-ol-p1 > li {
+      display: list-item !important;
+      margin-bottom: 9px !important;
+    }
+    .consent-ul {
+      list-style-type: disc !important;
+      padding-left: 22px !important;
+      margin-top: 5px !important;
+      margin-bottom: 4px !important;
+    }
+    .consent-ul > li {
+      display: list-item !important;
+      margin-bottom: 3px !important;
+    }
+    .consent-paragraphs > p {
+      margin: 0 0 14px 0 !important;
+      text-align: justify !important;
+    }
+    .consent-kv-grid {
+      row-gap: 7px !important;
+      column-gap: 10px !important;
+      padding-left: 12px !important;
+      margin-bottom: 14px !important;
+    }
+    .consent-kv-grid-compact {
+      row-gap: 4px !important;
+      column-gap: 8px !important;
+      padding-left: 12px !important;
+    }
+    .consent-anamnesis-block {
+      margin-top: 14px !important;
+      padding-top: 10px !important;
+      border-top: 1px solid #cbd5e1 !important;
+    }
+    .consent-table {
+      font-size: 12px !important;
+      margin-top: 6px !important;
+      margin-bottom: 10px !important;
+    }
+    .consent-table td {
+      padding: 6px 8px !important;
+      border: 1px solid #0f172a !important;
+    }
+    .consent-sig-table td {
+      border: none !important;
+    }
+
     /* Common Layout & Grid Emulation */
     .flex { display: flex !important; }
+    .inline-flex { display: inline-flex !important; }
+    .inline-block { display: inline-block !important; }
     .flex-col { flex-direction: column !important; }
     .flex-1 { flex: 1 1 0% !important; }
     .items-center { align-items: center !important; }
@@ -238,10 +382,51 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .justify-center { justify-content: center !important; }
     .justify-end { justify-content: flex-end !important; }
     .gap-1 { gap: 4px !important; }
+    .gap-1\.5 { gap: 6px !important; }
     .gap-2 { gap: 8px !important; }
     .gap-3 { gap: 12px !important; }
     .gap-4 { gap: 16px !important; }
+    .gap-6 { gap: 24px !important; }
     .shrink-0 { flex-shrink: 0 !important; }
+
+    .space-y-1 > :not(:first-child) { margin-top: 4px !important; }
+    .space-y-1\.5 > :not(:first-child) { margin-top: 6px !important; }
+    .space-y-2 > :not(:first-child) { margin-top: 8px !important; }
+    .space-y-2\.5 > :not(:first-child) { margin-top: 10px !important; }
+    .space-y-3 > :not(:first-child) { margin-top: 12px !important; }
+    .space-y-4 > :not(:first-child) { margin-top: 16px !important; }
+    .divide-x > :not(:first-child) { border-left: 1px solid #cbd5e1 !important; }
+
+    .pr-2 { padding-right: 8px !important; }
+    .pr-4 { padding-right: 16px !important; }
+    .pl-1 { padding-left: 4px !important; }
+    .pl-2 { padding-left: 8px !important; }
+    .pl-3 { padding-left: 12px !important; }
+    .pl-4 { padding-left: 16px !important; }
+    .px-2 { padding-left: 8px !important; padding-right: 8px !important; }
+    .py-0\.5 { padding-top: 2px !important; padding-bottom: 2px !important; }
+    .pb-1 { padding-bottom: 4px !important; }
+    .pt-1\.5 { padding-top: 6px !important; }
+    .pt-2 { padding-top: 8px !important; }
+    .pt-3 { padding-top: 12px !important; }
+    .ml-2 { margin-left: 8px !important; }
+    .mr-1\.5 { margin-right: 6px !important; }
+    .mt-1 { margin-top: 4px !important; }
+    .mt-2 { margin-top: 8px !important; }
+    .mt-3 { margin-top: 12px !important; }
+    .mt-4 { margin-top: 16px !important; }
+    .mt-5 { margin-top: 20px !important; }
+    .mb-1\.5 { margin-bottom: 6px !important; }
+    .mb-2 { margin-bottom: 8px !important; }
+    .mb-4 { margin-bottom: 16px !important; }
+    .my-3 { margin-top: 12px !important; margin-bottom: 12px !important; }
+    .my-4 { margin-top: 16px !important; margin-bottom: 16px !important; }
+    .my-5 { margin-top: 20px !important; margin-bottom: 20px !important; }
+
+    .w-4 { width: 16px !important; }
+    .h-4 { height: 16px !important; }
+    .w-36 { width: 144px !important; }
+    .w-40 { width: 160px !important; }
 
     .grid { display: grid !important; }
     .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
@@ -261,7 +446,7 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
       width: 100% !important;
       border-collapse: collapse !important;
       page-break-inside: auto !important;
-      font-size: 10.5px !important;
+      font-size: 11px !important;
     }
     tr {
       page-break-inside: avoid !important;
@@ -286,11 +471,16 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .font-bold { font-weight: 700 !important; }
     .font-black { font-weight: 900 !important; }
     .font-semibold { font-weight: 600 !important; }
+    .font-medium { font-weight: 500 !important; }
+    .italic { font-style: italic !important; }
+    .underline { text-decoration: underline !important; }
+    .underline-offset-4 { text-underline-offset: 4px !important; }
     .font-mono { font-family: "Courier New", Courier, monospace !important; }
     .uppercase { text-transform: uppercase !important; }
     .lowercase { text-transform: lowercase !important; }
     .capitalize { text-transform: capitalize !important; }
     .tracking-wider { letter-spacing: 0.05em !important; }
+    .tracking-wide { letter-spacing: 0.025em !important; }
     .tracking-tight { letter-spacing: -0.025em !important; }
     .truncate { overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }
     .whitespace-pre-line { white-space: pre-line !important; }
@@ -298,6 +488,8 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .leading-tight { line-height: 1.25 !important; }
     .leading-snug { line-height: 1.375 !important; }
     .leading-normal { line-height: 1.5 !important; }
+    .leading-relaxed { line-height: 1.65 !important; }
+    .leading-3\.5 { line-height: 14px !important; }
 
     /* Borders & Lines */
     .border { border: 1px solid #0f172a !important; }

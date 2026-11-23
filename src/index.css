@@ -247,7 +247,17 @@
     box-shadow: none !important;
   }
 
-  /* Dedicated 1-Page A4 Informed Consent */
+  /* Dedicated F4 / Legal Named Page for Informed Consent */
+  @page consent-f4 {
+    size: 215mm 330mm portrait;
+    margin: 9mm 12mm 10mm 12mm;
+  }
+
+  #consent-print-document {
+    page: consent-f4;
+  }
+
+  /* Dedicated 1-Page F4 / Legal Informed Consent */
   .consent-1page {
     background: #ffffff !important;
     color: #000000 !important;
@@ -256,7 +266,7 @@
     max-height: none !important;
     box-sizing: border-box !important;
     margin: 0 auto !important;
-    padding: 2mm 4mm !important;
+    padding: 3mm 4mm !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
     page-break-after: avoid !important;
@@ -286,7 +296,7 @@
     break-after: avoid !important;
   }
 
-  /* Informed Consent Multi-Page A4 Print Styles: strictly 1 Sheet per Page */
+  /* Informed Consent Multi-Page F4 / Legal Print Styles: strictly 1 Sheet per Page */
   .consent-sheet-page {
     display: block !important;
     background: #ffffff !important;
@@ -294,7 +304,7 @@
     width: 100% !important;
     max-width: 100% !important;
     margin: 0 auto !important;
-    padding: 6mm 10mm !important;
+    padding: 4mm 6mm !important;
     box-sizing: border-box !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;

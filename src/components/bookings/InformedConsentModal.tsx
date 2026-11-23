@@ -192,7 +192,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
   const handlePrint = () => {
     printElementById('consent-print-document', {
       title: getDocTitle(),
-      paperSize: 'A4',
+      paperSize: 'F4',
       clinicName: settings?.clinicName || 'Nano Circumcision Clinic'
     });
   };
@@ -200,14 +200,14 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
   const handleOpenNewTab = () => {
     openElementInNewTab('consent-print-document', {
       title: getDocTitle(),
-      paperSize: 'A4',
+      paperSize: 'F4',
       clinicName: settings?.clinicName || 'Nano Circumcision Clinic'
     });
   };
 
-  // Clinic Header Component (Shared across official pages - Logo di Samping Kop Surat)
+  // Clinic Header Component (Shared across official pages - Logo di Samping Kop Surat, spacing tetap ringkas)
   const ClinicKopHeader = () => (
-    <div className="flex items-center gap-4 pb-3 border-b-2 border-slate-900">
+    <div className="consent-kop-header flex items-center gap-4 pb-3 border-b-2 border-slate-900">
       {/* Clinic Logo Emblem (Logo Asli di samping Kop Surat) */}
       <div className="shrink-0 flex items-center justify-center">
         <NanoMasterLogo 
@@ -264,14 +264,14 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                   : 'bg-amber-500/20 text-amber-400 border-amber-500/30'
               }`}>
                 {activeTab === 'ALL'
-                  ? '📄 3 Lembar A4 (1 Halaman = 1 Lembar)'
+                  ? '📄 3 Lembar F4/Legal (1 Halaman = 1 Lembar)'
                   : activeTab === 'PAGE1'
-                  ? 'Lembar 1: T&C (1 Lembar A4)'
+                  ? 'Lembar 1: T&C (1 Lembar F4/Legal)'
                   : activeTab === 'PAGE2'
-                  ? 'Lembar 2: Persetujuan (1 Lembar A4)'
+                  ? 'Lembar 2: Persetujuan (1 Lembar F4/Legal)'
                   : activeTab === 'PAGE3'
-                  ? 'Lembar 3: Status Pasien (1 Lembar A4)'
-                  : 'Format Ringkas (1 Lembar A4)'}
+                  ? 'Lembar 3: Status Pasien (1 Lembar F4/Legal)'
+                  : 'Format Ringkas (1 Lembar F4/Legal)'}
               </span>
             </div>
             <p className="text-xs text-slate-400 font-medium">
@@ -291,7 +291,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                 : 'text-emerald-400 hover:text-white'
             }`}
           >
-            ⭐ Ringkas (Pas 1 Lembar A4)
+            ⭐ Ringkas (1 Lembar F4)
           </button>
           <button
             type="button"
@@ -335,7 +335,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            📄 Semua (3 Lembar A4)
+            📄 Semua (3 Lembar F4)
           </button>
         </div>
 
@@ -369,10 +369,10 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
             type="button"
             onClick={handlePrint}
             className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-md shadow-emerald-600/30 transition-all"
-            title="Cetak langsung ke printer yang terhubung"
+            title="Cetak langsung ke printer yang terhubung (Ukuran F4 / Legal)"
           >
             <PrintDocumentIcon size={16} />
-            <span>{activeTab === 'ALL' ? 'Cetak Semua (3 Lembar A4)' : 'Cetak Dokumen'}</span>
+            <span>{activeTab === 'ALL' ? 'Cetak Semua (3 Lembar F4)' : 'Cetak Dokumen (F4)'}</span>
           </button>
 
           <button
@@ -819,176 +819,178 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
           </div>
         )}
 
-        {/* Printable Sheets Container */}
-        <div id="consent-print-document" className="w-full max-w-[210mm] space-y-6 print:space-y-0 print:max-w-none print:w-full print:block">
+        {/* Printable Sheets Container (F4 / Legal Width: 215mm) */}
+        <div id="consent-print-document" className="w-full max-w-[215mm] space-y-6 print:space-y-0 print:max-w-none print:w-full print:block">
           {/* ========================================================================= */}
-          {/* INFORMED CONSENT RESMI: 1 LEMBAR A4 KHUSUS (PAS DI CETAK 1 LEMBAR) */}
+          {/* INFORMED CONSENT RESMI: 1 LEMBAR F4 / LEGAL                               */}
           {/* ========================================================================= */}
           {activeTab === 'CONSENT_1PAGE' && (
-            <div className="consent-1page bg-white shadow-xl rounded-xl p-5 sm:p-6 border border-slate-300 text-slate-950 font-sans text-[9.5px] leading-snug select-text print:p-0 print:border-none print:shadow-none print:rounded-none">
+            <div className="consent-1page bg-white shadow-xl rounded-xl p-6 sm:p-8 border border-slate-300 text-slate-950 font-sans text-[12.5px] leading-[1.65] select-text print:p-0 print:border-none print:shadow-none print:rounded-none">
               <ClinicKopHeader />
 
-              {/* Title Dokumen */}
-              <div className="text-center my-1.5">
-                <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-slate-950 underline underline-offset-2">
-                  SURAT PERSETUJUAN TINDAKAN MEDIS KHITAN (INFORMED CONSENT)
-                </h3>
-                <p className="text-[9px] font-mono text-slate-600 mt-0.5">
-                  No. Registrasi: <span className="font-bold text-slate-900">{booking.bookingNumber}</span> • No. Rekam Medis: <span className="font-bold text-slate-900">{booking.rmNumber || patient?.rmNumber || '-'}</span>
-                </p>
-              </div>
+              <div className="consent-body-1page mt-3">
+                {/* Title Dokumen */}
+                <div className="consent-doc-title text-center my-3">
+                  <h3 className="text-[15px] sm:text-base font-black uppercase tracking-wider text-slate-950 underline underline-offset-4">
+                    SURAT PERSETUJUAN TINDAKAN MEDIS KHITAN (INFORMED CONSENT)
+                  </h3>
+                  <p className="text-[11px] font-mono text-slate-600 mt-1">
+                    No. Registrasi: <span className="font-bold text-slate-900">{booking.bookingNumber}</span> • No. Rekam Medis: <span className="font-bold text-slate-900">{booking.rmNumber || patient?.rmNumber || '-'}</span>
+                  </p>
+                </div>
 
-              {/* Identitas Ringkas 2 Kolom */}
-              <div className="border border-slate-900 rounded-xs p-2 my-1.5 text-[9.5px]">
-                <div className="grid grid-cols-2 gap-3 divide-x divide-slate-300">
-                  {/* Kolom 1: Orang Tua / Wali */}
-                  <div className="space-y-0.5 pr-1">
-                    <div className="font-black uppercase text-[9px] text-slate-950 border-b border-slate-300 pb-0.5 mb-1">
-                      I. IDENTITAS ORANG TUA / WALI (PEMBERI PERSETUJUAN)
+                {/* Identitas Ringkas 2 Kolom */}
+                <div className="consent-box border border-slate-900 rounded-xs p-3.5 my-3 text-[12px] leading-relaxed">
+                  <div className="grid grid-cols-2 gap-4 divide-x divide-slate-300">
+                    {/* Kolom 1: Orang Tua / Wali */}
+                    <div className="space-y-1.5 pr-2">
+                      <div className="consent-section-heading font-black uppercase text-[11px] text-slate-950 border-b border-slate-300 pb-1 mb-1.5">
+                        I. IDENTITAS ORANG TUA / WALI
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 items-baseline">
+                        <span className="col-span-4 text-slate-600">Nama Lengkap</span>
+                        <span className="col-span-8 font-bold text-slate-950">: Tn./Ny. {formData.guardianName || '-'}</span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 items-baseline">
+                        <span className="col-span-4 text-slate-600">Alamat</span>
+                        <span className="col-span-8 text-slate-950">: {formData.address || '-'}</span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 items-baseline">
+                        <span className="col-span-4 text-slate-600">No. HP / WA</span>
+                        <span className="col-span-8 text-slate-950">: {formData.phone || booking.guardianPhone || '-'}</span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 items-baseline">
+                        <span className="col-span-4 text-slate-600">Agama</span>
+                        <span className="col-span-8 text-slate-950">: {formData.religion || 'Islam'}</span>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-12 gap-1 items-baseline">
-                      <span className="col-span-4 text-slate-600">Nama Lengkap</span>
-                      <span className="col-span-8 font-bold text-slate-950">: Tn./Ny. {formData.guardianName || '-'}</span>
-                    </div>
-                    <div className="grid grid-cols-12 gap-1 items-baseline">
-                      <span className="col-span-4 text-slate-600">Alamat</span>
-                      <span className="col-span-8 text-slate-950 truncate">: {formData.address || '-'}</span>
-                    </div>
-                    <div className="grid grid-cols-12 gap-1 items-baseline">
-                      <span className="col-span-4 text-slate-600">No. HP / WA</span>
-                      <span className="col-span-8 text-slate-950">: {formData.phone || booking.guardianPhone || '-'}</span>
-                    </div>
-                    <div className="grid grid-cols-12 gap-1 items-baseline">
-                      <span className="col-span-4 text-slate-600">Agama</span>
-                      <span className="col-span-8 text-slate-950">: {formData.religion || 'Islam'}</span>
+
+                    {/* Kolom 2: Pasien Anak */}
+                    <div className="space-y-1.5 pl-3">
+                      <div className="consent-section-heading font-black uppercase text-[11px] text-slate-950 border-b border-slate-300 pb-1 mb-1.5">
+                        II. IDENTITAS PASIEN KHITAN
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 items-baseline">
+                        <span className="col-span-4 text-slate-600">Nama Pasien</span>
+                        <span className="col-span-8 font-bold text-slate-950">: An. {formData.patientName || '-'}</span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 items-baseline">
+                        <span className="col-span-4 text-slate-600">Usia / Tgl Lahir</span>
+                        <span className="col-span-8 text-slate-950">
+                          : {formData.patientAge ? `${formData.patientAge} Tahun` : '-'} {formData.birthDate ? `(${formatDateIndonesian(formData.birthDate)})` : ''}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 items-baseline">
+                        <span className="col-span-4 text-slate-600">BB / TB</span>
+                        <span className="col-span-8 text-slate-950">
+                          : {formData.weightKg ? `${formData.weightKg} kg` : '-'} / {formData.heightCm ? `${formData.heightCm} cm` : '-'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 items-baseline">
+                        <span className="col-span-4 text-slate-600">Paket &amp; Metode</span>
+                        <span className="col-span-8 font-bold text-slate-950">: {formData.methodType || booking.circumcisionMethod || 'Glans Pro Bipolar'}</span>
+                      </div>
                     </div>
                   </div>
+                </div>
 
-                  {/* Kolom 2: Pasien Anak */}
-                  <div className="space-y-0.5 pl-2">
-                    <div className="font-black uppercase text-[9px] text-slate-950 border-b border-slate-300 pb-0.5 mb-1">
-                      II. IDENTITAS PASIEN (PENERIMA TINDAKAN KHITAN)
-                    </div>
-                    <div className="grid grid-cols-12 gap-1 items-baseline">
-                      <span className="col-span-4 text-slate-600">Nama Pasien</span>
-                      <span className="col-span-8 font-bold text-slate-950">: An. {formData.patientName || '-'}</span>
-                    </div>
-                    <div className="grid grid-cols-12 gap-1 items-baseline">
-                      <span className="col-span-4 text-slate-600">Usia / Tgl Lahir</span>
-                      <span className="col-span-8 text-slate-950">
-                        : {formData.patientAge ? `${formData.patientAge} Tahun` : '-'} {formData.birthDate ? `(${formatDateIndonesian(formData.birthDate)})` : ''}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-12 gap-1 items-baseline">
-                      <span className="col-span-4 text-slate-600">BB / TB</span>
-                      <span className="col-span-8 text-slate-950">
-                        : {formData.weightKg ? `${formData.weightKg} kg` : '-'} / {formData.heightCm ? `${formData.heightCm} cm` : '-'}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-12 gap-1 items-baseline">
-                      <span className="col-span-4 text-slate-600">Paket &amp; Metode</span>
-                      <span className="col-span-8 font-bold text-slate-950">: {formData.methodType || booking.circumcisionMethod || 'Glans Pro Bipolar'}</span>
-                    </div>
+                {/* Poin Informed Consent & Persetujuan Medis */}
+                <div className="my-3 space-y-2.5 text-[12.5px] leading-[1.65] text-slate-900 text-justify">
+                  <div className="consent-section-heading font-black uppercase text-[11.5px] text-slate-950 border-b border-slate-300 pb-1 mb-2">
+                    III. PERNYATAAN INFORMED CONSENT &amp; PERSETUJUAN TINDAKAN MEDIS
                   </div>
+                  <p>
+                    Saya yang bertanda tangan di bawah ini selaku Orang Tua / Wali sah dari pasien, dengan ini menyatakan telah memperoleh edukasi medis menyeluruh, memahami, dan menyetujui ketentuan berikut:
+                  </p>
+                  <ol className="consent-ol list-decimal pl-5 space-y-2 text-slate-900">
+                    <li>
+                      <strong>Edukasi Prosedur &amp; Pembiusan:</strong> Telah mendapatkan penjelasan lengkap mengenai indikasi medis, prosedur khitan modern, pembiusan lokal (pengecekan respon anestesi menggunakan standar klinis khusus bukan sekadar tangisan anak), serta risiko/komplikasi yang dapat timbul.
+                    </li>
+                    <li>
+                      <strong>Fase Fisiologis Penyembuhan Luka:</strong> Memahami bahwa respon biologis penyembuhan setiap anak berbeda dan tidak ada metode khitan instan tanpa melalui proses penyembuhan jaringan (Hemostasis 0-24 jam, Inflamasi 1-5 hari, Proliferasi 3-14 hari, Remodelling 14 hari - 2 tahun).
+                    </li>
+                    <li>
+                      <strong>Persetujuan Penuh Tindakan:</strong> Memberikan izin dan persetujuan penuh kepada dokter operator dan tim medis Nano Circumcision untuk melakukan tindakan medis khitan sesuai protokol klinis standar.
+                    </li>
+                    <li>
+                      <strong>Kepatuhan Perawatan &amp; Kontrol:</strong> Berkomitmen mematuhi seluruh instruksi perawatan pasca khitan di rumah dan jadwal kontrol evaluasi luka demi penyembuhan optimal anak.
+                    </li>
+                    <li>
+                      <strong>Dokumentasi Edukasi Medis Media Sosial:</strong>
+                      <span className="inline-flex items-center gap-4 ml-2 font-bold">
+                        <label className="inline-flex items-center gap-1.5">
+                          <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3.5 text-[11px] font-black">
+                            {formData.socialMediaConsent === 'BERSEDIA' ? '✓' : ''}
+                          </span>
+                          <span>Bersedia</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5">
+                          <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3.5 text-[11px] font-black">
+                            {formData.socialMediaConsent === 'TIDAK' ? '✓' : ''}
+                          </span>
+                          <span>Tidak Bersedia</span>
+                        </label>
+                      </span>
+                    </li>
+                  </ol>
+                  <p className="pt-1.5 italic text-slate-700">
+                    Demikian surat persetujuan tindakan medis khitan ini saya buat dengan sadar dan sukarela tanpa paksaan dari pihak manapun untuk dipergunakan sebagaimana mestinya.
+                  </p>
                 </div>
-              </div>
 
-              {/* Poin Informed Consent & Persetujuan Medis */}
-              <div className="my-1.5 space-y-1 text-[9.5px] leading-snug text-slate-900 text-justify">
-                <div className="font-black uppercase text-[9px] text-slate-950 border-b border-slate-300 pb-0.5 mb-1">
-                  III. PERNYATAAN INFORMED CONSENT &amp; PERSETUJUAN TINDAKAN MEDIS
+                {/* Tanggal & Kolom Tanda Tangan 3 Pihak */}
+                <div className="mt-5 pt-2 border-t border-slate-300">
+                  <div className="text-right text-[12px] font-medium mb-2">
+                    {formData.city}, {formatDateIndonesian(formData.date)}
+                  </div>
+                  {/* 3 Signature Columns (Clean minimalist borderless with elegant signature lines) */}
+                  <table className="consent-sig-table" style={{ width: '100%', borderCollapse: 'collapse', marginTop: '14px', border: 'none' }}>
+                    <tbody>
+                      <tr>
+                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                          <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
+                            Orang Tua / Wali Pasien
+                          </div>
+                          <div style={{ height: '58px' }}></div>
+                          <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
+                            ( {formData.guardianName ? `Tn./Ny. ${formData.guardianName}` : 'Nama Terang Wali'} )
+                          </div>
+                        </td>
+                        <td style={{ width: '3.5%', border: 'none' }}></td>
+                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                          <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
+                            Dokter Operator Khitan
+                          </div>
+                          <div style={{ height: '58px' }}></div>
+                          <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
+                            ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
+                          </div>
+                        </td>
+                        <td style={{ width: '3.5%', border: 'none' }}></td>
+                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                          <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
+                            Perawat / Saksi Medis
+                          </div>
+                          <div style={{ height: '58px' }}></div>
+                          <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
+                            ( {formData.nurseName || 'Perawat Saksi'} )
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
-                <p>
-                  Saya yang bertanda tangan di bawah ini selaku Orang Tua / Wali sah dari pasien, dengan ini menyatakan telah memperoleh edukasi medis menyeluruh, memahami, dan menyetujui ketentuan berikut:
-                </p>
-                <ol className="list-decimal pl-4 space-y-0.5 text-slate-900">
-                  <li>
-                    <strong>Edukasi Prosedur &amp; Pembiusan:</strong> Telah mendapatkan penjelasan lengkap mengenai indikasi medis, prosedur khitan modern, pembiusan lokal (pengecekan respon anestesi menggunakan standar klinis khusus bukan sekadar tangisan anak), serta risiko/komplikasi yang dapat timbul.
-                  </li>
-                  <li>
-                    <strong>Fase Fisiologis Penyembuhan Luka:</strong> Memahami bahwa respon biologis penyembuhan setiap anak berbeda dan tidak ada metode khitan instan tanpa melalui proses penyembuhan jaringan (Hemostasis 0-24 jam, Inflamasi 1-5 hari, Proliferasi 3-14 hari, Remodelling 14 hari - 2 tahun).
-                  </li>
-                  <li>
-                    <strong>Persetujuan Penuh Tindakan:</strong> Memberikan izin dan persetujuan penuh kepada dokter operator dan tim medis Nano Circumcision untuk melakukan tindakan medis khitan sesuai protokol klinis standar.
-                  </li>
-                  <li>
-                    <strong>Kepatuhan Perawatan &amp; Kontrol:</strong> Berkomitmen mematuhi seluruh instruksi perawatan pasca khitan di rumah dan jadwal kontrol evaluasi luka demi penyembuhan optimal anak.
-                  </li>
-                  <li>
-                    <strong>Dokumentasi Edukasi Medis Media Sosial:</strong>
-                    <span className="inline-flex items-center gap-4 ml-2 font-bold">
-                      <label className="inline-flex items-center gap-1">
-                        <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs text-center leading-3 text-[9px] font-black">
-                          {formData.socialMediaConsent === 'BERSEDIA' ? '✓' : ''}
-                        </span>
-                        <span>Bersedia</span>
-                      </label>
-                      <label className="inline-flex items-center gap-1">
-                        <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs text-center leading-3 text-[9px] font-black">
-                          {formData.socialMediaConsent === 'TIDAK' ? '✓' : ''}
-                        </span>
-                        <span>Tidak Bersedia</span>
-                      </label>
-                    </span>
-                  </li>
-                </ol>
-                <p className="pt-0.5 italic text-slate-700">
-                  Demikian surat persetujuan tindakan medis khitan ini saya buat dengan sadar dan sukarela tanpa paksaan dari pihak manapun untuk dipergunakan sebagaimana mestinya.
-                </p>
-              </div>
-
-              {/* Tanggal & Kolom Tanda Tangan 3 Pihak */}
-              <div className="mt-2 pt-1 border-t border-slate-300">
-                <div className="text-right text-[9.5px] font-medium mb-1">
-                  {formData.city}, {formatDateIndonesian(formData.date)}
-                </div>
-                {/* 3 Signature Columns (Clean minimalist borderless with elegant signature lines) */}
-                <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '16px', border: 'none' }}>
-                  <tbody>
-                    <tr>
-                      <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '80px' }}>
-                        <div style={{ fontSize: '9.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
-                          Orang Tua / Wali Pasien
-                        </div>
-                        <div style={{ height: '42px' }}></div>
-                        <div style={{ fontSize: '9.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '3px', margin: '0 8px' }}>
-                          ( {formData.guardianName ? `Tn./Ny. ${formData.guardianName}` : 'Nama Terang Wali'} )
-                        </div>
-                      </td>
-                      <td style={{ width: '3.5%', border: 'none' }}></td>
-                      <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '80px' }}>
-                        <div style={{ fontSize: '9.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
-                          Dokter Operator Khitan
-                        </div>
-                        <div style={{ height: '42px' }}></div>
-                        <div style={{ fontSize: '9.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '3px', margin: '0 8px' }}>
-                          ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
-                        </div>
-                      </td>
-                      <td style={{ width: '3.5%', border: 'none' }}></td>
-                      <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '80px' }}>
-                        <div style={{ fontSize: '9.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
-                          Perawat / Saksi Medis
-                        </div>
-                        <div style={{ height: '42px' }}></div>
-                        <div style={{ fontSize: '9.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '3px', margin: '0 8px' }}>
-                          ( {formData.nurseName || 'Perawat Saksi'} )
-                        </div>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
               </div>
             </div>
           )}
 
           {/* ========================================================================= */}
-          {/* HALAMAN 1: TERM & CONDITION : */}
+          {/* HALAMAN 1: TERM & CONDITION (F4 / LEGAL)                                  */}
           {/* ========================================================================= */}
           {(activeTab === 'ALL' || activeTab === 'PAGE1') && (
             <>
               <div
-                className="consent-sheet-page bg-white shadow-xl rounded-xl p-8 sm:p-10 border border-slate-300 text-slate-950 font-sans text-[11px] sm:text-[11.5px] leading-relaxed select-text print:p-0 print:border-none print:shadow-none print:rounded-none"
+                className="consent-sheet-page bg-white shadow-xl rounded-xl p-7 sm:p-9 border border-slate-300 text-slate-950 font-sans text-[13px] sm:text-[13.5px] leading-[1.7] select-text print:p-0 print:border-none print:shadow-none print:rounded-none"
                 style={{
                   pageBreakInside: 'avoid',
                   breakInside: 'avoid',
@@ -998,132 +1000,134 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
               >
                 <ClinicKopHeader />
 
-                {/* Title */}
-                <div className="text-center my-3">
-                  <h3 className="text-sm sm:text-base font-black uppercase tracking-wide text-slate-950">
-                    TERM &amp; CONDITION :
-                  </h3>
+                <div className="consent-body-p1 mt-4">
+                  {/* Title */}
+                  <div className="consent-doc-title text-center my-4">
+                    <h3 className="text-base sm:text-[17px] font-black uppercase tracking-wide text-slate-950">
+                      TERM &amp; CONDITION :
+                    </h3>
+                  </div>
+
+                  {/* Numbered Terms and Conditions */}
+                  <ol className="consent-ol-p1 list-decimal pl-6 space-y-2.5 text-slate-900 leading-[1.7] text-justify">
+                    <li>
+                      Tidak ada metode sunat yang dapat langsung sembuh dan langsung rapi hasilnya
+                    </li>
+                    <li>
+                      Penyembuhan luka sunat tetap mengikuti fase penyembuhan luka
+                    </li>
+                    <li>
+                      Fase penyembuhan luka terdiri dari :
+                      <ul className="consent-ul list-disc pl-6 mt-1.5 space-y-1 text-slate-800 font-medium">
+                        <li>Fase Hemostasis (pemberhentian pendarahan) 0-24 jam</li>
+                        <li>Fase Inflamasi (peradangan) 1-5 hari</li>
+                        <li>Fase Proliferasi (pertumbuhan jaringan baru) 3-14 hari</li>
+                        <li>Fase Remodelling (penyempurnaan luka) 14 hari-2 tahun</li>
+                      </ul>
+                    </li>
+                    <li>
+                      Proses penyembuhan setiap anak berbeda
+                    </li>
+                    <li>
+                      Bius yang digunakan adalah bius lokal
+                    </li>
+                    <li>
+                      Dokter akan memulai proses sunat jika bius lokal sudah berefek
+                    </li>
+                    <li>
+                      Cara mengecek bius sudah berefek atau belum bukan dari tangisan atau pertanyaan, tetapi ada cara khusus, sehingga jika anak menangis walaupun bius sdh berefek, maka sunat akan dilanjutkan
+                    </li>
+                    <li>
+                      Sunat akan diberhentikan jika orang tua memberhentikan atau dokter merasa ada ketidaksesuaian pendapat antara dokter dan orangtua yang menjadikan batalnya perjanjian teurapetik
+                    </li>
+                    <li>
+                      Dokter berhak memberhentikan kegiatan sunat jika dirasa ada tindakan anak yang berbahaya yang dikhawatirkan sangat menganggu proses sunat
+                    </li>
+                    <li>
+                      Jadwal dapat berubah sewaktu-waktu atau mundur dari seharusnya tanpa pemberitahuan menyesuaikan kondisi saat hari sunat
+                    </li>
+                    <li>
+                      Tindakan sunat dapat di batalkan secara sepihak oleh dokter atau tim jika terjadi hal- hal diluar kendali dengan alasan medis, teknis ataupun non teknis, walaupun pihak keluarga pasien sudah atau akan melaksanakan ACARA SYUKURAN SUNAT.
+                    </li>
+                    <li>
+                      Kami tidak bisa / tidak akan memberikan surat keterangan apapun untuk keperluan KLAIM ASURANSI.
+                    </li>
+                    <li>
+                      <div>
+                        Apakah bersedia apabila tim Nano Circumcision MENDOKUMENTASIKAN dan MEMPUBLIKASIKAN foto/video ke media sosial?
+                      </div>
+                      <div className="flex items-center gap-6 mt-2 pl-2 font-bold">
+                        <label className="flex items-center gap-2">
+                          <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3.5 text-xs font-black">
+                            {formData.socialMediaConsent === 'BERSEDIA' ? '✓' : ''}
+                          </span>
+                          <span>Bersedia</span>
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3.5 text-xs font-black">
+                            {formData.socialMediaConsent === 'TIDAK' ? '✓' : ''}
+                          </span>
+                          <span>Tidak</span>
+                        </label>
+                      </div>
+                    </li>
+                  </ol>
+
+                  {/* Date */}
+                  <div className="text-right mt-5 pr-4">
+                    <span className="text-[13px] font-medium">
+                      {formData.city}, {formatDateIndonesian(formData.date)}
+                    </span>
+                  </div>
+
+                  {/* 3 Signature Boxes side by side (Clean minimalist borderless with signature line) */}
+                  <table className="consent-sig-table" style={{ width: '100%', borderCollapse: 'collapse', marginTop: '20px', border: 'none' }}>
+                    <tbody>
+                      <tr>
+                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                          <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
+                            Orangtua / Wali Pasien
+                          </div>
+                          <div style={{ height: '58px' }}></div>
+                          <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
+                            ( {formData.guardianName ? `Tn. ${formData.guardianName}` : 'Nama Terang Wali'} )
+                          </div>
+                        </td>
+                        <td style={{ width: '3.5%', border: 'none' }}></td>
+                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                          <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
+                            Operator / Dokter
+                          </div>
+                          <div style={{ height: '58px' }}></div>
+                          <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
+                            ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
+                          </div>
+                        </td>
+                        <td style={{ width: '3.5%', border: 'none' }}></td>
+                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                          <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
+                            Perawat
+                          </div>
+                          <div style={{ height: '58px' }}></div>
+                          <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
+                            ( {formData.nurseName || 'Perawat Khitan'} )
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
-
-                {/* Numbered Terms and Conditions */}
-                <ol className="list-decimal pl-5 space-y-1.5 text-slate-900 leading-normal text-justify">
-                  <li>
-                    Tidak ada metode sunat yang dapat langsung sembuh dan langsung rapi hasilnya
-                  </li>
-                  <li>
-                    Penyembuhan luka sunat tetap mengikuti fase penyembuhan luka
-                  </li>
-                  <li>
-                    Fase penyembuhan luka terdiri dari :
-                    <ul className="list-disc pl-5 mt-1 space-y-0.5 text-slate-800 font-medium">
-                      <li>Fase Hemostasis (pemberhentian pendarahan) 0-24 jam</li>
-                      <li>Fase Inflamasi (peradangan) 1-5 hari</li>
-                      <li>Fase Proliferasi (pertumbuhan jaringan baru) 3-14 hari</li>
-                      <li>Fase Remodelling (penyempurnaan luka) 14 hari-2 tahun</li>
-                    </ul>
-                  </li>
-                  <li>
-                    Proses penyembuhan setiap anak berbeda
-                  </li>
-                  <li>
-                    Bius yang digunakan adalah bius lokal
-                  </li>
-                  <li>
-                    Dokter akan memulai proses sunat jika bius lokal sudah berefek
-                  </li>
-                  <li>
-                    Cara mengecek bius sudah berefek atau belum bukan dari tangisan atau pertanyaan, tetapi ada cara khusus, sehingga jika anak menangis walaupun bius sdh berefek, maka sunat akan dilanjutkan
-                  </li>
-                  <li>
-                    Sunat akan diberhentikan jika orang tua memberhentikan atau dokter merasa ada ketidaksesuaian pendapat antara dokter dan orangtua yang menjadikan batalnya perjanjian teurapetik
-                  </li>
-                  <li>
-                    Dokter berhak memberhentikan kegiatan sunat jika dirasa ada tindakan anak yang berbahaya yang dikhawatirkan sangat menganggu proses sunat
-                  </li>
-                  <li>
-                    Jadwal dapat berubah sewaktu-waktu atau mundur dari seharusnya tanpa pemberitahuan menyesuaikan kondisi saat hari sunat
-                  </li>
-                  <li>
-                    Tindakan sunat dapat di batalkan secara sepihak oleh dokter atau tim jika terjadi hal- hal diluar kendali dengan alasan medis, teknis ataupun non teknis, walaupun pihak keluarga pasien sudah atau akan melaksanakan ACARA SYUKURAN SUNAT.
-                  </li>
-                  <li>
-                    Kami tidak bisa / tidak akan memberikan surat keterangan apapun untuk keperluan KLAIM ASURANSI.
-                  </li>
-                  <li>
-                    <div>
-                      Apakah bersedia apabila tim Nano Circumcision MENDOKUMENTASIKAN dan MEMPUBLIKASIKAN foto/video ke media sosial?
-                    </div>
-                    <div className="flex items-center gap-6 mt-1.5 pl-2 font-bold">
-                      <label className="flex items-center gap-2">
-                        <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3 text-xs font-black">
-                          {formData.socialMediaConsent === 'BERSEDIA' ? '✓' : ''}
-                        </span>
-                        <span>Bersedia</span>
-                      </label>
-                      <label className="flex items-center gap-2">
-                        <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3 text-xs font-black">
-                          {formData.socialMediaConsent === 'TIDAK' ? '✓' : ''}
-                        </span>
-                        <span>Tidak</span>
-                      </label>
-                    </div>
-                  </li>
-                </ol>
-
-                {/* Date */}
-                <div className="text-right mt-3 pr-4">
-                  <span className="text-xs font-medium">
-                    {formData.city}, {formatDateIndonesian(formData.date)}
-                  </span>
-                </div>
-
-                {/* 3 Signature Boxes side by side (Clean minimalist borderless with signature line) */}
-                <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '16px', border: 'none' }}>
-                  <tbody>
-                    <tr>
-                      <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '88px' }}>
-                        <div style={{ fontSize: '10.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
-                          Orangtua / Wali Pasien
-                        </div>
-                        <div style={{ height: '48px' }}></div>
-                        <div style={{ fontSize: '10.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
-                          ( {formData.guardianName ? `Tn. ${formData.guardianName}` : 'Nama Terang Wali'} )
-                        </div>
-                      </td>
-                      <td style={{ width: '3.5%', border: 'none' }}></td>
-                      <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '88px' }}>
-                        <div style={{ fontSize: '10.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
-                          Operator / Dokter
-                        </div>
-                        <div style={{ height: '48px' }}></div>
-                        <div style={{ fontSize: '10.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
-                          ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
-                        </div>
-                      </td>
-                      <td style={{ width: '3.5%', border: 'none' }}></td>
-                      <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '88px' }}>
-                        <div style={{ fontSize: '10.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
-                          Perawat
-                        </div>
-                        <div style={{ height: '48px' }}></div>
-                        <div style={{ fontSize: '10.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
-                          ( {formData.nurseName || 'Perawat Khitan'} )
-                        </div>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
               </div>
             </>
           )}
 
           {/* ========================================================================= */}
-          {/* HALAMAN 2: SURAT PERSETUJUAN TINDAKAN MEDIS KHITAN */}
+          {/* HALAMAN 2: SURAT PERSETUJUAN TINDAKAN MEDIS KHITAN (F4 / LEGAL)           */}
           {/* ========================================================================= */}
           {(activeTab === 'ALL' || activeTab === 'PAGE2') && (
             <>
               <div
-                className="consent-sheet-page bg-white shadow-xl rounded-xl p-8 sm:p-10 border border-slate-300 text-slate-950 font-sans text-[11.5px] sm:text-[12px] leading-relaxed select-text print:p-0 print:border-none print:shadow-none print:rounded-none"
+                className="consent-sheet-page bg-white shadow-xl rounded-xl p-7 sm:p-10 border border-slate-300 text-slate-950 font-sans text-[13.5px] sm:text-[14px] leading-[1.85] select-text print:p-0 print:border-none print:shadow-none print:rounded-none"
                 style={{
                   pageBreakInside: 'avoid',
                   breakInside: 'avoid',
@@ -1133,82 +1137,84 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
               >
                 <ClinicKopHeader />
 
-                {/* Title */}
-                <div className="text-center my-4">
-                  <h3 className="text-sm sm:text-base font-black uppercase tracking-wide text-slate-950">
-                    SURAT PERSETUJUAN TINDAKAN MEDIS KHITAN
-                  </h3>
-                </div>
+                <div className="consent-body-p2 mt-5">
+                  {/* Title */}
+                  <div className="consent-doc-title text-center my-5">
+                    <h3 className="text-base sm:text-[17px] font-black uppercase tracking-wide text-slate-950 underline underline-offset-4">
+                      SURAT PERSETUJUAN TINDAKAN MEDIS KHITAN
+                    </h3>
+                  </div>
 
-                {/* Opening Paragraph */}
-                <p className="text-slate-900 mb-3">
-                  Saya yang bertanda tangan di bawah ini,
-                </p>
-
-                {/* Patient and Parent Details Grid */}
-                <div className="space-y-1.5 pl-2 mb-4 font-medium text-slate-900">
-                  <div className="grid grid-cols-12 gap-1 items-baseline">
-                    <span className="col-span-4 sm:col-span-3 text-slate-800">Nama Orangtua / wali</span>
-                    <span className="col-span-8 sm:col-span-9 font-bold">
-                      : Tn. {formData.guardianName || '-'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-12 gap-1 items-baseline">
-                    <span className="col-span-4 sm:col-span-3 text-slate-800">Nama pasien</span>
-                    <span className="col-span-8 sm:col-span-9 font-bold">
-                      : {formData.patientName || '-'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-12 gap-1 items-baseline">
-                    <span className="col-span-4 sm:col-span-3 text-slate-800">Usia Pasien</span>
-                    <span className="col-span-8 sm:col-span-9">
-                      : {formData.patientAge ? `${formData.patientAge} Tahun` : '-'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-12 gap-1 items-baseline">
-                    <span className="col-span-4 sm:col-span-3 text-slate-800">Alamat</span>
-                    <span className="col-span-8 sm:col-span-9">
-                      : {formData.address || '-'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-12 gap-1 items-baseline">
-                    <span className="col-span-4 sm:col-span-3 text-slate-800">Agama</span>
-                    <span className="col-span-8 sm:col-span-9">
-                      : {formData.religion || 'Islam'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Legal Statements */}
-                <div className="space-y-3 text-justify text-slate-900 leading-relaxed">
-                  <p>
-                    Dengan ini menyatakan telah memperoleh informasi yang sejelas-jelasnya terhadap tindakan medis khitan yang akan dilakukan kepada Anak saya, dan menyatakan memberikan persetujuan atau izin atas tindakan tersebut kepada yang mengkhitan.
+                  {/* Opening Paragraph */}
+                  <p className="text-slate-900 mb-4 text-[14px]">
+                    Saya yang bertanda tangan di bawah ini,
                   </p>
 
-                  <p>
-                    Saya menyatakan paham dan mengerti mengenai khitan, keuntungan, prosesnya, apa yang dilakukan sebelum dan setelahnya, resiko-resiko dan komplikasi serta segala sesuatu yang mungkin terjadi akibat dari tindakan tersebut. Saya juga menyadari bahwa ilmu kedokteran bukanlah ilmu pasti maka keberhasilan dari tindakan kedokteran bukanlah keniscayaan, melainkan sangat tergantung kepada izin Tuhan Yang Maha Esa dan saya tidak akan menyalahkan/menuntut pihak dokter dan Nano Circumcision dikemudian hari.
-                  </p>
+                  {/* Patient and Parent Details Grid */}
+                  <div className="consent-kv-grid space-y-2 pl-3 mb-5 font-medium text-slate-900 text-[13.5px] leading-[1.7]">
+                    <div className="grid grid-cols-12 gap-1 items-baseline">
+                      <span className="col-span-4 sm:col-span-3 text-slate-800">Nama Orangtua / wali</span>
+                      <span className="col-span-8 sm:col-span-9 font-bold">
+                        : Tn. {formData.guardianName || '-'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-12 gap-1 items-baseline">
+                      <span className="col-span-4 sm:col-span-3 text-slate-800">Nama pasien</span>
+                      <span className="col-span-8 sm:col-span-9 font-bold">
+                        : {formData.patientName || '-'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-12 gap-1 items-baseline">
+                      <span className="col-span-4 sm:col-span-3 text-slate-800">Usia Pasien</span>
+                      <span className="col-span-8 sm:col-span-9">
+                        : {formData.patientAge ? `${formData.patientAge} Tahun` : '-'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-12 gap-1 items-baseline">
+                      <span className="col-span-4 sm:col-span-3 text-slate-800">Alamat</span>
+                      <span className="col-span-8 sm:col-span-9">
+                        : {formData.address || '-'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-12 gap-1 items-baseline">
+                      <span className="col-span-4 sm:col-span-3 text-slate-800">Agama</span>
+                      <span className="col-span-8 sm:col-span-9">
+                        : {formData.religion || 'Islam'}
+                      </span>
+                    </div>
+                  </div>
 
-                  <p>
-                    Demikian surat persetujuan ini saya buat tanpa ada paksaan dari pihak manapun untuk dipergunakan sebagaimana mestinya.
-                  </p>
-                </div>
+                  {/* Legal Statements */}
+                  <div className="consent-paragraphs space-y-4 text-justify text-slate-900 leading-[1.85] text-[13.5px]">
+                    <p>
+                      Dengan ini menyatakan telah memperoleh informasi yang sejelas-jelasnya terhadap tindakan medis khitan yang akan dilakukan kepada Anak saya, dan menyatakan memberikan persetujuan atau izin atas tindakan tersebut kepada yang mengkhitan.
+                    </p>
 
-                {/* Signature Section - Clean Borderless with elegant signature underline */}
-                <div style={{ marginTop: '28px', display: 'flex', justifyContent: 'flex-end', paddingRight: '24px' }}>
-                  <div style={{ width: '220px', textAlign: 'center', background: 'transparent' }}>
-                    <div style={{ fontSize: '11px', color: '#1e293b', marginBottom: '4px', fontWeight: '500' }}>
-                      {formData.city}, {formatDateIndonesian(formData.date)}
-                    </div>
-                    <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
-                      Orangtua / Wali Pasien
-                    </div>
-                    <div style={{ height: '58px' }}></div>
-                    <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px' }}>
-                      ( {formData.guardianName ? `Tn. ${formData.guardianName}` : 'Nama Terang Wali'} )
-                    </div>
-                    <div style={{ fontSize: '9px', color: '#64748b', marginTop: '2px' }}>
-                      Tanda Tangan &amp; TTD
+                    <p>
+                      Saya menyatakan paham dan mengerti mengenai khitan, keuntungan, prosesnya, apa yang dilakukan sebelum dan setelahnya, resiko-resiko dan komplikasi serta segala sesuatu yang mungkin terjadi akibat dari tindakan tersebut. Saya juga menyadari bahwa ilmu kedokteran bukanlah ilmu pasti maka keberhasilan dari tindakan kedokteran bukanlah keniscayaan, melainkan sangat tergantung kepada izin Tuhan Yang Maha Esa dan saya tidak akan menyalahkan/menuntut pihak dokter dan Nano Circumcision dikemudian hari.
+                    </p>
+
+                    <p>
+                      Demikian surat persetujuan ini saya buat tanpa ada paksaan dari pihak manapun untuk dipergunakan sebagaimana mestinya.
+                    </p>
+                  </div>
+
+                  {/* Signature Section - Clean Borderless with elegant signature underline */}
+                  <div style={{ marginTop: '44px', display: 'flex', justifyContent: 'flex-end', paddingRight: '24px' }}>
+                    <div style={{ width: '240px', textAlign: 'center', background: 'transparent' }}>
+                      <div style={{ fontSize: '13px', color: '#1e293b', marginBottom: '6px', fontWeight: '500' }}>
+                        {formData.city}, {formatDateIndonesian(formData.date)}
+                      </div>
+                      <div style={{ fontSize: '13px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
+                        Orangtua / Wali Pasien
+                      </div>
+                      <div style={{ height: '74px' }}></div>
+                      <div style={{ fontSize: '13px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '5px' }}>
+                        ( {formData.guardianName ? `Tn. ${formData.guardianName}` : 'Nama Terang Wali'} )
+                      </div>
+                      <div style={{ fontSize: '10px', color: '#64748b', marginTop: '3px' }}>
+                        Tanda Tangan &amp; Nama Terang
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1217,11 +1223,11 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
           )}
 
           {/* ========================================================================= */}
-          {/* HALAMAN 3: STATUS PASIEN KHITAN */}
+          {/* HALAMAN 3: STATUS PASIEN KHITAN (F4 / LEGAL)                              */}
           {/* ========================================================================= */}
           {(activeTab === 'ALL' || activeTab === 'PAGE3') && (
             <div
-              className="consent-sheet-page bg-white shadow-xl rounded-xl p-6 sm:p-8 border border-slate-300 text-slate-950 font-sans text-[10.5px] sm:text-[11px] leading-snug select-text print:p-0 print:border-none print:shadow-none print:rounded-none"
+              className="consent-sheet-page bg-white shadow-xl rounded-xl p-6 sm:p-8 border border-slate-300 text-slate-950 font-sans text-[12px] sm:text-[12.5px] leading-[1.55] select-text print:p-0 print:border-none print:shadow-none print:rounded-none"
               style={{
                 pageBreakInside: 'avoid',
                 breakInside: 'avoid',
@@ -1231,301 +1237,303 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
             >
               <ClinicKopHeader />
 
-              {/* Title */}
-              <div className="text-center my-3">
-                <h3 className="text-base font-black uppercase tracking-wider text-slate-950">
-                  STATUS PASIEN KHITAN
-                </h3>
-              </div>
+              <div className="consent-body-p3 mt-3">
+                {/* Title */}
+                <div className="consent-doc-title text-center my-3.5">
+                  <h3 className="text-base sm:text-[17px] font-black uppercase tracking-wider text-slate-950">
+                    STATUS PASIEN KHITAN
+                  </h3>
+                </div>
 
-              {/* SECTION I: IDENTITAS */}
-              <div className="space-y-1">
-                <h4 className="font-black text-xs uppercase tracking-wide text-slate-950 mb-1">
-                  I. &nbsp; IDENTITAS
-                </h4>
+                {/* SECTION I: IDENTITAS */}
+                <div className="space-y-1.5">
+                  <h4 className="font-black text-[13px] uppercase tracking-wide text-slate-950 mb-1.5">
+                    I. &nbsp; IDENTITAS
+                  </h4>
 
-                <div className="grid grid-cols-12 gap-x-2 gap-y-1 pl-4 text-slate-900 items-baseline">
-                  <span className="col-span-4 sm:col-span-3">Nama anak/Pasien</span>
-                  <span className="col-span-8 sm:col-span-9 font-bold">
-                    : {formData.patientName || '-'}
-                  </span>
+                  <div className="consent-kv-grid-compact grid grid-cols-12 gap-x-2 gap-y-1.5 pl-4 text-slate-900 items-baseline text-[12.5px] leading-[1.55]">
+                    <span className="col-span-4 sm:col-span-3">Nama anak/Pasien</span>
+                    <span className="col-span-8 sm:col-span-9 font-bold">
+                      : {formData.patientName || '-'}
+                    </span>
 
-                  <span className="col-span-4 sm:col-span-3">Tanggal lahir</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.birthDate ? formatDateIndonesian(formData.birthDate) : '-'}
-                  </span>
+                    <span className="col-span-4 sm:col-span-3">Tanggal lahir</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.birthDate ? formatDateIndonesian(formData.birthDate) : '-'}
+                    </span>
 
-                  <span className="col-span-4 sm:col-span-3">Berat Badan</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.weightKg ? `${formData.weightKg} kg` : '-'}
-                  </span>
+                    <span className="col-span-4 sm:col-span-3">Berat Badan</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.weightKg ? `${formData.weightKg} kg` : '-'}
+                    </span>
 
-                  <span className="col-span-4 sm:col-span-3">Tinggi Badan</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.heightCm ? `${formData.heightCm} cm` : '-'}
-                  </span>
+                    <span className="col-span-4 sm:col-span-3">Tinggi Badan</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.heightCm ? `${formData.heightCm} cm` : '-'}
+                    </span>
 
-                  <span className="col-span-4 sm:col-span-3">Kelas &amp; Nama Sekolah</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.schoolGrade || '-'}
-                  </span>
+                    <span className="col-span-4 sm:col-span-3">Kelas &amp; Nama Sekolah</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.schoolGrade || '-'}
+                    </span>
 
-                  <span className="col-span-4 sm:col-span-3">Bisa Minum Obat</span>
-                  <div className="col-span-8 sm:col-span-9 flex items-center gap-4">
-                    <span>:</span>
-                    <label className="flex items-center gap-1.5">
-                      <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs text-center leading-3 text-[10px] font-black">
-                        {formData.medicineType === 'Tablet' ? '✓' : ''}
-                      </span>
-                      <span>Tablet</span>
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs text-center leading-3 text-[10px] font-black">
-                        {formData.medicineType === 'Sirup' ? '✓' : ''}
-                      </span>
-                      <span>Sirup</span>
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs text-center leading-3 text-[10px] font-black">
-                        {formData.medicineType === 'Drop' ? '✓' : ''}
-                      </span>
-                      <span>Drop</span>
-                    </label>
-                    <span className="text-[10px] text-slate-500 italic pl-1">(Ceklis Salahsatu)</span>
+                    <span className="col-span-4 sm:col-span-3">Bisa Minum Obat</span>
+                    <div className="col-span-8 sm:col-span-9 flex items-center gap-4">
+                      <span>:</span>
+                      <label className="flex items-center gap-1.5">
+                        <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3.5 text-[11px] font-black">
+                          {formData.medicineType === 'Tablet' ? '✓' : ''}
+                        </span>
+                        <span>Tablet</span>
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3.5 text-[11px] font-black">
+                          {formData.medicineType === 'Sirup' ? '✓' : ''}
+                        </span>
+                        <span>Sirup</span>
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs text-center leading-3.5 text-[11px] font-black">
+                          {formData.medicineType === 'Drop' ? '✓' : ''}
+                        </span>
+                        <span>Drop</span>
+                      </label>
+                      <span className="text-[11px] text-slate-500 italic pl-1">(Ceklis Salahsatu)</span>
+                    </div>
+
+                    <span className="col-span-4 sm:col-span-3">Nama Orangtua</span>
+                    <span className="col-span-8 sm:col-span-9 font-bold">
+                      : Tn. {formData.guardianName || '-'}
+                    </span>
+
+                    <span className="col-span-4 sm:col-span-3">Pekerjaan</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.guardianJob || '-'}
+                    </span>
+
+                    <span className="col-span-4 sm:col-span-3">Alamat</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.address || '-'}
+                    </span>
+
+                    <span className="col-span-4 sm:col-span-3">No.HP</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.phone || '-'}
+                    </span>
+
+                    <span className="col-span-4 sm:col-span-3">Media social IG</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.instagram || '-'}
+                    </span>
+
+                    <span className="col-span-4 sm:col-span-3">FB</span>
+                    <span className="col-span-8 sm:col-span-9">
+                      : {formData.facebook || '-'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* ANAMNESIS */}
+                <div className="consent-anamnesis-block mt-4 pt-3 border-t border-slate-200">
+                  <h4 className="font-black text-[13px] uppercase tracking-wide text-slate-950 mb-1.5">
+                    ANAMNESIS
+                  </h4>
+                  <div className="grid grid-cols-12 gap-x-2 pl-4 text-slate-900 items-baseline mb-2.5 text-[12.5px]">
+                    <span className="col-span-4 sm:col-span-3 font-semibold">Metode Sunat</span>
+                    <span className="col-span-8 sm:col-span-9 font-bold">
+                      : {formData.methodType || 'Glans Pro Bipolar Pen Sealer'}
+                    </span>
                   </div>
 
-                  <span className="col-span-4 sm:col-span-3">Nama Orangtua</span>
-                  <span className="col-span-8 sm:col-span-9 font-bold">
-                    : Tn. {formData.guardianName || '-'}
-                  </span>
-
-                  <span className="col-span-4 sm:col-span-3">Pekerjaan</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.guardianJob || '-'}
-                  </span>
-
-                  <span className="col-span-4 sm:col-span-3">Alamat</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.address || '-'}
-                  </span>
-
-                  <span className="col-span-4 sm:col-span-3">No.HP</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.phone || '-'}
-                  </span>
-
-                  <span className="col-span-4 sm:col-span-3">Media social IG</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.instagram || '-'}
-                  </span>
-
-                  <span className="col-span-4 sm:col-span-3">FB</span>
-                  <span className="col-span-8 sm:col-span-9">
-                    : {formData.facebook || '-'}
-                  </span>
-                </div>
-              </div>
-
-              {/* ANAMNESIS */}
-              <div className="mt-3 pt-2 border-t border-slate-200">
-                <h4 className="font-black text-xs uppercase tracking-wide text-slate-950 mb-1">
-                  ANAMNESIS
-                </h4>
-                <div className="grid grid-cols-12 gap-x-2 pl-4 text-slate-900 items-baseline mb-2">
-                  <span className="col-span-4 sm:col-span-3 font-semibold">Metode Sunat</span>
-                  <span className="col-span-8 sm:col-span-9 font-bold">
-                    : {formData.methodType || 'Glans Pro Bipolar Pen Sealer'}
-                  </span>
-                </div>
-
-                {/* Riwayat Pribadi Table */}
-                <div className="pl-4 mt-2">
-                  <div className="text-[11px] font-bold text-slate-900 mb-1">Riwayat pribadi</div>
-                  <table className="w-full border-collapse border border-slate-900 text-[11px]">
-                    <tbody>
-                      <tr>
-                        <td className="border border-slate-900 p-1.5 font-bold w-36 bg-slate-50">
-                          Alergi
-                        </td>
-                        <td colSpan={3} className="border border-slate-900 p-1.5">
-                          {formData.personalAllergy || ''}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="border border-slate-900 p-1.5 font-bold bg-slate-50">
-                          Perdarahan
-                        </td>
-                        <td className="border border-slate-900 p-1.5 w-32">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.personalMimisan ? '✓' : ''}
-                          </span>
-                          Mimisan
-                        </td>
-                        <td className="border border-slate-900 p-1.5 w-36">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.personalGusiBerdarah ? '✓' : ''}
-                          </span>
-                          Gusi berdarah
-                        </td>
-                        <td className="border border-slate-900 p-1.5">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.personalLukaSulitSembuh ? '✓' : ''}
-                          </span>
-                          Luka sulit sembuh
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="border border-slate-900 p-1.5 font-bold bg-slate-50">
-                          Kelainan kemaluan
-                        </td>
-                        <td className="border border-slate-900 p-1.5">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.personalFimosis ? '✓' : ''}
-                          </span>
-                          Fimosis
-                        </td>
-                        <td className="border border-slate-900 p-1.5">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.personalKelainanLubang ? '✓' : ''}
-                          </span>
-                          Kelainan lubang
-                        </td>
-                        <td className="border border-slate-900 p-1.5">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.personalKelainanBentuk ? '✓' : ''}
-                          </span>
-                          Kelainan bentuk
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Riwayat Keluarga Table */}
-                <div className="pl-4 mt-3">
-                  <div className="text-[11px] font-bold text-slate-900 mb-1">Riwayat keluarga</div>
-                  <table className="w-full border-collapse border border-slate-900 text-[11px]">
-                    <tbody>
-                      <tr>
-                        <td className="border border-slate-900 p-1.5 font-bold w-36 bg-slate-50">
-                          Alergi
-                        </td>
-                        <td colSpan={3} className="border border-slate-900 p-1.5">
-                          {formData.familyAllergy || ''}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="border border-slate-900 p-1.5 font-bold bg-slate-50">
-                          Perdarahan
-                        </td>
-                        <td className="border border-slate-900 p-1.5 w-32">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.familyMimisan ? '✓' : ''}
-                          </span>
-                          Mimisan
-                        </td>
-                        <td className="border border-slate-900 p-1.5 w-36">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.familyGusiBerdarah ? '✓' : ''}
-                          </span>
-                          Gusi berdarah
-                        </td>
-                        <td className="border border-slate-900 p-1.5">
-                          <span className="inline-block w-3.5 h-3.5 border border-slate-900 rounded-xs mr-1.5 text-center leading-3 text-[9px] font-bold">
-                            {formData.familyLukaSulitSembuh ? '✓' : ''}
-                          </span>
-                          Luka sulit sembuh
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* SECTION II: TERAPI (RESEP DOKTER ) */}
-              <div className="mt-3 pt-2 border-t border-slate-200">
-                <div className="flex items-center justify-between mb-1.5">
-                  <h4 className="font-black text-xs uppercase tracking-wide text-slate-950 flex items-center gap-1.5">
-                    <span>II. &nbsp; TERAPI (RESEP DOKTER)</span>
-                  </h4>
-                  <span className="text-[10px] font-mono text-slate-500 italic">
-                    Lembar Resep &amp; Terapi Pasca Khitan
-                  </span>
-                </div>
-
-                {/* Table-enforced bordered box for doctor prescription with R/ symbol */}
-                <table
-                  className="prescription-box resep-box"
-                  style={{
-                    width: '100%',
-                    borderCollapse: 'separate',
-                    borderSpacing: 0,
-                    border: '2.5px solid #000000',
-                    borderRadius: '4px',
-                    backgroundColor: '#ffffff',
-                    boxSizing: 'border-box',
-                    marginTop: '4px',
-                    marginBottom: '8px',
-                    WebkitPrintColorAdjust: 'exact',
-                    printColorAdjust: 'exact',
-                  }}
-                >
-                  <tbody>
-                    <tr>
-                      <td
-                        style={{
-                          border: 'none',
-                          padding: '10px 14px',
-                          verticalAlign: 'top',
-                          height: '145px',
-                          backgroundColor: '#ffffff',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', height: '100%' }}>
-                          {/* Prescription Recipe Sign (R/) */}
-                          <div style={{ flexShrink: 0, paddingTop: '2px' }}>
-                            <span style={{ fontFamily: 'Georgia, serif', fontStyle: 'italic', fontWeight: 900, fontSize: '26px', color: '#000000', lineHeight: 1, userSelect: 'none' }}>
-                              R/
+                  {/* Riwayat Pribadi Table */}
+                  <div className="pl-4 mt-2.5">
+                    <div className="text-[12px] font-bold text-slate-900 mb-1.5">Riwayat pribadi</div>
+                    <table className="consent-table w-full border-collapse border border-slate-900 text-[12px]">
+                      <tbody>
+                        <tr>
+                          <td className="border border-slate-900 p-2 font-bold w-40 bg-slate-50">
+                            Alergi
+                          </td>
+                          <td colSpan={3} className="border border-slate-900 p-2">
+                            {formData.personalAllergy || ''}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-900 p-2 font-bold bg-slate-50">
+                            Perdarahan
+                          </td>
+                          <td className="border border-slate-900 p-2 w-36">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.personalMimisan ? '✓' : ''}
                             </span>
-                          </div>
+                            Mimisan
+                          </td>
+                          <td className="border border-slate-900 p-2 w-40">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.personalGusiBerdarah ? '✓' : ''}
+                            </span>
+                            Gusi berdarah
+                          </td>
+                          <td className="border border-slate-900 p-2">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.personalLukaSulitSembuh ? '✓' : ''}
+                            </span>
+                            Luka sulit sembuh
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-900 p-2 font-bold bg-slate-50">
+                            Kelainan kemaluan
+                          </td>
+                          <td className="border border-slate-900 p-2">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.personalFimosis ? '✓' : ''}
+                            </span>
+                            Fimosis
+                          </td>
+                          <td className="border border-slate-900 p-2">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.personalKelainanLubang ? '✓' : ''}
+                            </span>
+                            Kelainan lubang
+                          </td>
+                          <td className="border border-slate-900 p-2">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.personalKelainanBentuk ? '✓' : ''}
+                            </span>
+                            Kelainan bentuk
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
 
-                          {/* Prescription Content or Clean Ruled Lines (No unclear dots) */}
-                          <div style={{ flex: 1, minHeight: '125px', color: '#0f172a' }}>
-                            {formData.doctorNotes ? (
-                              <div style={{ fontSize: '11px', lineHeight: '1.5', whiteSpace: 'pre-line', fontWeight: 500, color: '#000000' }}>
-                                {formData.doctorNotes}
-                              </div>
-                            ) : (
-                              /* Clean crisp ruled lines - solid, sharp, never fuzzy dots */
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '22px', paddingTop: '16px' }}>
-                                <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
-                                <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
-                                <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
-                                <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                  {/* Riwayat Keluarga Table */}
+                  <div className="pl-4 mt-3">
+                    <div className="text-[12px] font-bold text-slate-900 mb-1.5">Riwayat keluarga</div>
+                    <table className="consent-table w-full border-collapse border border-slate-900 text-[12px]">
+                      <tbody>
+                        <tr>
+                          <td className="border border-slate-900 p-2 font-bold w-40 bg-slate-50">
+                            Alergi
+                          </td>
+                          <td colSpan={3} className="border border-slate-900 p-2">
+                            {formData.familyAllergy || ''}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="border border-slate-900 p-2 font-bold bg-slate-50">
+                            Perdarahan
+                          </td>
+                          <td className="border border-slate-900 p-2 w-36">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.familyMimisan ? '✓' : ''}
+                            </span>
+                            Mimisan
+                          </td>
+                          <td className="border border-slate-900 p-2 w-40">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.familyGusiBerdarah ? '✓' : ''}
+                            </span>
+                            Gusi berdarah
+                          </td>
+                          <td className="border border-slate-900 p-2">
+                            <span className="inline-block w-4 h-4 border border-slate-900 rounded-xs mr-1.5 text-center leading-3.5 text-[10px] font-bold">
+                              {formData.familyLukaSulitSembuh ? '✓' : ''}
+                            </span>
+                            Luka sulit sembuh
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
 
-                {/* Dokter Penanggung Jawab Signature */}
-                <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end', paddingRight: '16px' }}>
-                  <div style={{ width: '220px', textAlign: 'center', background: 'transparent' }}>
-                    <div style={{ fontSize: '10px', color: '#1e293b', marginBottom: '2px', fontWeight: '500' }}>
-                      {formData.city}, {formatDateIndonesian(formData.date)}
-                    </div>
-                    <div style={{ fontSize: '10px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
-                      Dokter Operator Khitan
-                    </div>
-                    <div style={{ height: '44px' }}></div>
-                    <div style={{ fontSize: '10px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '3px' }}>
-                      ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
-                    </div>
-                    <div style={{ fontSize: '9px', color: '#64748b', marginTop: '1px' }}>
-                      Tanda Tangan &amp; Cap Medis
+                {/* SECTION II: TERAPI (RESEP DOKTER ) */}
+                <div className="consent-anamnesis-block mt-4 pt-3 border-t border-slate-200">
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="font-black text-[13px] uppercase tracking-wide text-slate-950 flex items-center gap-1.5">
+                      <span>II. &nbsp; TERAPI (RESEP DOKTER)</span>
+                    </h4>
+                    <span className="text-[11px] font-mono text-slate-500 italic">
+                      Lembar Resep &amp; Terapi Pasca Khitan
+                    </span>
+                  </div>
+
+                  {/* Table-enforced bordered box for doctor prescription with R/ symbol */}
+                  <table
+                    className="prescription-box resep-box"
+                    style={{
+                      width: '100%',
+                      borderCollapse: 'separate',
+                      borderSpacing: 0,
+                      border: '2.5px solid #000000',
+                      borderRadius: '4px',
+                      backgroundColor: '#ffffff',
+                      boxSizing: 'border-box',
+                      marginTop: '6px',
+                      marginBottom: '12px',
+                      WebkitPrintColorAdjust: 'exact',
+                      printColorAdjust: 'exact',
+                    }}
+                  >
+                    <tbody>
+                      <tr>
+                        <td
+                          style={{
+                            border: 'none',
+                            padding: '12px 16px',
+                            verticalAlign: 'top',
+                            height: '168px',
+                            backgroundColor: '#ffffff',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', height: '100%' }}>
+                            {/* Prescription Recipe Sign (R/) */}
+                            <div style={{ flexShrink: 0, paddingTop: '2px' }}>
+                              <span style={{ fontFamily: 'Georgia, serif', fontStyle: 'italic', fontWeight: 900, fontSize: '28px', color: '#000000', lineHeight: 1, userSelect: 'none' }}>
+                                R/
+                              </span>
+                            </div>
+
+                            {/* Prescription Content or Clean Ruled Lines (No unclear dots) */}
+                            <div style={{ flex: 1, minHeight: '144px', color: '#0f172a' }}>
+                              {formData.doctorNotes ? (
+                                <div style={{ fontSize: '12.5px', lineHeight: '1.65', whiteSpace: 'pre-line', fontWeight: 500, color: '#000000' }}>
+                                  {formData.doctorNotes}
+                                </div>
+                              ) : (
+                                /* Clean crisp ruled lines - solid, sharp, never fuzzy dots */
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '26px', paddingTop: '20px' }}>
+                                  <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
+                                  <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
+                                  <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
+                                  <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  {/* Dokter Penanggung Jawab Signature */}
+                  <div style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-end', paddingRight: '16px' }}>
+                    <div style={{ width: '240px', textAlign: 'center', background: 'transparent' }}>
+                      <div style={{ fontSize: '11.5px', color: '#1e293b', marginBottom: '3px', fontWeight: '500' }}>
+                        {formData.city}, {formatDateIndonesian(formData.date)}
+                      </div>
+                      <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
+                        Dokter Operator Khitan
+                      </div>
+                      <div style={{ height: '54px' }}></div>
+                      <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px' }}>
+                        ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
+                      </div>
+                      <div style={{ fontSize: '10px', color: '#64748b', marginTop: '2px' }}>
+                        Tanda Tangan &amp; Cap Medis
+                      </div>
                     </div>
                   </div>
                 </div>
