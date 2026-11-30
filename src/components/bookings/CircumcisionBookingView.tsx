@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useClinic } from '../../context/ClinicContext';
 import { 
   Calendar, Clock, UserCheck, AlertTriangle, Search, Filter, Plus, 
-  DollarSign, CheckCircle2, User, Stethoscope, ChevronRight, X, ShieldCheck,
+  DollarSign, CheckCircle2, User, Stethoscope, ChevronLeft, ChevronRight, X, ShieldCheck,
   Edit3, Sparkles, Heart, Info, List, CalendarRange, Check, Phone, ArrowRight,
   ThumbsUp, Smile, PartyPopper, CheckCheck, Eye, EyeOff, Award, Lock
 } from 'lucide-react';
@@ -32,14 +32,73 @@ export const CircumcisionBookingView: React.FC = () => {
   const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string>('ALL');
   // Completion filter: 'ACTIVE' (sembunyikan pasien yang sudah selesai), 'ALL' (semua), 'COMPLETED' (hanya yang sudah selesai)
   const [completionFilter, setCompletionFilter] = useState<'ACTIVE' | 'ALL' | 'COMPLETED'>('ACTIVE');
-  const todayStr = new Date().toISOString().split('T')[0];
+  const nowObj = new Date();
+  const todayStr = nowObj.toISOString().split('T')[0];
   
   const tomorrowObj = new Date();
   tomorrowObj.setDate(tomorrowObj.getDate() + 1);
   const tomorrowStr = tomorrowObj.toISOString().split('T')[0];
 
+  const [dateFilterMode, setDateFilterMode] = useState<'DAY' | 'MONTH' | 'ALL'>('DAY');
   const [selectedDate, setSelectedDate] = useState<string>(todayStr); // Default hari ini jika tidak input tanggal
+  const [selectedMonth, setSelectedMonth] = useState<number>(nowObj.getMonth() + 1); // 1 - 12
+  const [selectedYear, setSelectedYear] = useState<number>(nowObj.getFullYear());
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  const selectedMonthPrefix = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+
+  const monthOptions = [
+    { value: 1, label: 'Januari' },
+    { value: 2, label: 'Februari' },
+    { value: 3, label: 'Maret' },
+    { value: 4, label: 'April' },
+    { value: 5, label: 'Mei' },
+    { value: 6, label: 'Juni' },
+    { value: 7, label: 'Juli' },
+    { value: 8, label: 'Agustus' },
+    { value: 9, label: 'September' },
+    { value: 10, label: 'Oktober' },
+    { value: 11, label: 'November' },
+    { value: 12, label: 'Desember' },
+  ];
+
+  const availableYears = useMemo(() => {
+    const yearSet = new Set<number>([
+      nowObj.getFullYear() - 1,
+      nowObj.getFullYear(),
+      nowObj.getFullYear() + 1,
+      selectedYear,
+    ]);
+    bookings.forEach((b) => {
+      if (b.bookingDate && /^\d{4}/.test(b.bookingDate)) {
+        yearSet.add(Number(b.bookingDate.slice(0, 4)));
+      }
+    });
+    return Array.from(yearSet).sort((a, b) => a - b);
+  }, [bookings, selectedYear]);
+
+  const selectedMonthLabel = `${monthOptions.find((m) => m.value === selectedMonth)?.label || ''} ${selectedYear}`;
+
+  const handleShiftMonth = (delta: number) => {
+    let nextMonth = selectedMonth + delta;
+    let nextYear = selectedYear;
+    if (nextMonth < 1) {
+      nextMonth = 12;
+      nextYear -= 1;
+    } else if (nextMonth > 12) {
+      nextMonth = 1;
+      nextYear += 1;
+    }
+    setSelectedMonth(nextMonth);
+    setSelectedYear(nextYear);
+    setDateFilterMode('MONTH');
+  };
+
+  const matchesDateFilter = (dateStr?: string | null) => {
+    if (dateFilterMode === 'ALL') return true;
+    if (dateFilterMode === 'MONTH') return (dateStr || '').startsWith(selectedMonthPrefix);
+    return !selectedDate || dateStr === selectedDate;
+  };
 
   // Informed Consent Modal State
   const [consentBooking, setConsentBooking] = useState<CircumcisionBooking | null>(null);
@@ -285,8 +344,7 @@ export const CircumcisionBookingView: React.FC = () => {
     let active = 0;
     let completed = 0;
     bookings.forEach((b) => {
-      const matchesDate = !selectedDate || b.bookingDate === selectedDate;
-      if (matchesDate) {
+      if (matchesDateFilter(b.bookingDate)) {
         if (isBookingFinished(b)) {
           completed++;
         } else {
@@ -299,7 +357,7 @@ export const CircumcisionBookingView: React.FC = () => {
       completedCount: completed,
       totalCount: active + completed,
     };
-  }, [bookings, selectedDate, procedures, invoices]);
+  }, [bookings, dateFilterMode, selectedDate, selectedMonthPrefix, procedures, invoices]);
 
   const filteredBookings = useMemo(() => {
     return bookings.filter((b) => {
@@ -316,11 +374,11 @@ export const CircumcisionBookingView: React.FC = () => {
 
       const matchesStatus = selectedStatusFilter === 'ALL' || b.status === selectedStatusFilter;
       const matchesDoctor = selectedDoctorFilter === 'ALL' || String(b.doctorId) === selectedDoctorFilter;
-      const matchesDate = !selectedDate || b.bookingDate === selectedDate;
+      const matchesDate = matchesDateFilter(b.bookingDate);
 
       return matchesSearch && matchesStatus && matchesDoctor && matchesDate;
     });
-  }, [bookings, searchTerm, selectedStatusFilter, selectedDoctorFilter, selectedDate, completionFilter, procedures, invoices]);
+  }, [bookings, searchTerm, selectedStatusFilter, selectedDoctorFilter, dateFilterMode, selectedDate, selectedMonthPrefix, completionFilter, procedures, invoices]);
 
   // Group filtered bookings by bookingDate for Simple Timeline view
   const groupedBookings = useMemo(() => {
@@ -433,7 +491,7 @@ export const CircumcisionBookingView: React.FC = () => {
 
           <button
             onClick={() => {
-              setBookingDate(selectedDate || todayStr);
+              setBookingDate((dateFilterMode === 'DAY' && selectedDate) ? selectedDate : todayStr);
               setIsModalOpen(true);
             }}
             className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer flex items-center gap-2 shrink-0"
@@ -506,7 +564,17 @@ export const CircumcisionBookingView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setCompletionFilter('COMPLETED')}
+              onClick={() => {
+                setCompletionFilter('COMPLETED');
+                if (dateFilterMode === 'DAY' && selectedDate === todayStr) {
+                  const hasCompletedToday = bookings.some(
+                    (b) => b.bookingDate === todayStr && isBookingFinished(b)
+                  );
+                  if (!hasCompletedToday) {
+                    setDateFilterMode('MONTH');
+                  }
+                }
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
                 completionFilter === 'COMPLETED'
                   ? 'bg-emerald-600 text-white shadow-xs'
@@ -542,63 +610,137 @@ export const CircumcisionBookingView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
               <Calendar className="w-4 h-4 text-slate-500" />
-              <span>Tanggal:</span>
+              <span>Periode:</span>
             </div>
 
             <button
               type="button"
-              onClick={() => setSelectedDate(todayStr)}
+              onClick={() => {
+                setDateFilterMode('DAY');
+                setSelectedDate(todayStr);
+              }}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                selectedDate === todayStr 
+                dateFilterMode === 'DAY' && selectedDate === todayStr 
                   ? 'bg-slate-900 text-white shadow-xs' 
                   : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200'
               }`}
             >
               <span>Hari Ini</span>
-              {selectedDate === todayStr && <Check className="w-3.5 h-3.5" />}
+              {dateFilterMode === 'DAY' && selectedDate === todayStr && <Check className="w-3.5 h-3.5" />}
             </button>
 
             <button
               type="button"
-              onClick={() => setSelectedDate(tomorrowStr)}
+              onClick={() => {
+                setDateFilterMode('DAY');
+                setSelectedDate(tomorrowStr);
+              }}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                selectedDate === tomorrowStr 
+                dateFilterMode === 'DAY' && selectedDate === tomorrowStr 
                   ? 'bg-slate-900 text-white shadow-xs' 
                   : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200'
               }`}
             >
               <span>Besok</span>
-              {selectedDate === tomorrowStr && <Check className="w-3.5 h-3.5" />}
+              {dateFilterMode === 'DAY' && selectedDate === tomorrowStr && <Check className="w-3.5 h-3.5" />}
             </button>
 
             <button
               type="button"
-              onClick={() => setSelectedDate('')}
+              onClick={() => setDateFilterMode('MONTH')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                !selectedDate 
+                dateFilterMode === 'MONTH'
+                  ? 'bg-emerald-600 text-white shadow-xs' 
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
+              }`}
+              title="Lihat timeline atau daftar pasien selama 1 bulan penuh dan pilih bulannya"
+            >
+              <CalendarRange className="w-3.5 h-3.5" />
+              <span>Per Bulan (1 Bulan)</span>
+              {dateFilterMode === 'MONTH' && <Check className="w-3.5 h-3.5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDateFilterMode('ALL');
+                setSelectedDate('');
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                dateFilterMode === 'ALL'
                   ? 'bg-slate-900 text-white shadow-xs' 
                   : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200'
               }`}
             >
               <span>Semua</span>
-              {!selectedDate && <Check className="w-3.5 h-3.5" />}
+              {dateFilterMode === 'ALL' && <Check className="w-3.5 h-3.5" />}
             </button>
 
-            <div className="flex items-center gap-1 pl-1">
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="py-1.5 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer transition-all"
-                title="Pilih tanggal spesifik"
-              />
-            </div>
+            {dateFilterMode === 'MONTH' ? (
+              <div className="flex flex-wrap items-center gap-1.5 pl-1 bg-emerald-50/80 border border-emerald-200 rounded-xl px-2 py-1">
+                <button
+                  type="button"
+                  onClick={() => handleShiftMonth(-1)}
+                  className="p-1 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-colors cursor-pointer"
+                  title="Bulan sebelumnya"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                  className="py-1 px-2.5 bg-white border border-emerald-200 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                  aria-label="Pilih Bulan"
+                >
+                  {monthOptions.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                  className="py-1 px-2.5 bg-white border border-emerald-200 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                  aria-label="Pilih Tahun"
+                >
+                  {availableYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleShiftMonth(1)}
+                  className="p-1 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-colors cursor-pointer"
+                  title="Bulan berikutnya"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1 pl-1">
+                <input
+                  type="date"
+                  value={dateFilterMode === 'DAY' ? selectedDate : ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedDate(val);
+                    setDateFilterMode(val ? 'DAY' : 'ALL');
+                  }}
+                  className="py-1.5 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer transition-all"
+                  title="Pilih tanggal spesifik"
+                />
+              </div>
+            )}
           </div>
 
           <div className="text-xs font-semibold text-slate-500 flex items-center gap-2">
             <span>Menampilkan:</span>
             <span className="font-black text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
               {filteredBookings.length} Pasien
+              {dateFilterMode === 'MONTH' ? ` (${selectedMonthLabel})` : ''}
             </span>
           </div>
         </div>
@@ -645,6 +787,41 @@ export const CircumcisionBookingView: React.FC = () => {
         </div>
       </div>
 
+      {/* Monthly Summary Banner when Per Bulan (1 Bulan) is active */}
+      {dateFilterMode === 'MONTH' && (
+        <div className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs ${
+          completionFilter === 'COMPLETED'
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+            : 'bg-slate-50 border-slate-200 text-slate-900'
+        }`}>
+          <div className="flex items-center gap-3">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              completionFilter === 'COMPLETED' ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-white'
+            }`}>
+              <CalendarRange className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-black uppercase tracking-tight">
+                {completionFilter === 'COMPLETED'
+                  ? `Timeline Sudah Tersunat — Bulan ${selectedMonthLabel}`
+                  : `Timeline Jadwal Khitan — Bulan ${selectedMonthLabel}`}
+              </h3>
+              <p className="text-xs text-slate-600 font-medium mt-0.5">
+                Menampilkan <strong>{filteredBookings.length} pasien</strong> pada <strong>{groupedBookings.length} hari</strong> jadwal di bulan {selectedMonthLabel}.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+            <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-800">
+              VIP: {filteredBookings.filter(b => b.categoryCode === 'VIP').length}
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-800">
+              Reguler: {filteredBookings.filter(b => b.categoryCode !== 'VIP').length}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* VIEW 1: SIMPLE TIMELINE VIEW (DEFAULT) */}
       {viewMode === 'timeline' && (
         <div className="space-y-8">
@@ -661,9 +838,11 @@ export const CircumcisionBookingView: React.FC = () => {
               <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
                 {completionFilter === 'ACTIVE' && completedCount > 0
                   ? `Seluruh pasien (${completedCount} anak) yang terjadwal telah selesai menjalani tindakan khitan dan menyelesaikan pembayaran kasir.`
-                  : selectedDate 
-                    ? `Belum ada pasien yang terjadwal tindakan khitan pada tanggal ${formatIndonesianDate(selectedDate)}.`
-                    : 'Tidak ada data jadwal khitan yang cocok dengan filter atau kata kunci pencarian Anda.'}
+                  : dateFilterMode === 'MONTH'
+                    ? `Belum ada data pasien ${completionFilter === 'COMPLETED' ? 'yang sudah tersunat ' : ''}pada bulan ${selectedMonthLabel}.`
+                    : dateFilterMode === 'DAY' && selectedDate 
+                      ? `Belum ada pasien yang terjadwal tindakan khitan pada tanggal ${formatIndonesianDate(selectedDate)}.`
+                      : 'Tidak ada data jadwal khitan yang cocok dengan filter atau kata kunci pencarian Anda.'}
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 {completionFilter === 'ACTIVE' && completedCount > 0 ? (
@@ -677,18 +856,29 @@ export const CircumcisionBookingView: React.FC = () => {
                 ) : (
                   <button
                     onClick={() => {
-                      setBookingDate(selectedDate || todayStr);
+                      setBookingDate((dateFilterMode === 'DAY' && selectedDate) ? selectedDate : todayStr);
                       setIsModalOpen(true);
                     }}
                     className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs cursor-pointer inline-flex items-center gap-1.5"
                   >
                     <Plus className="w-4 h-4" />
-                    + Jadwalkan Pasien di Tanggal Ini
+                    + Jadwalkan Pasien
                   </button>
                 )}
-                {selectedDate && (
+                {dateFilterMode !== 'MONTH' && (
                   <button
-                    onClick={() => setSelectedDate('')}
+                    onClick={() => setDateFilterMode('MONTH')}
+                    className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
+                  >
+                    Lihat 1 Bulan ({selectedMonthLabel})
+                  </button>
+                )}
+                {dateFilterMode !== 'ALL' && (
+                  <button
+                    onClick={() => {
+                      setDateFilterMode('ALL');
+                      setSelectedDate('');
+                    }}
                     className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
                   >
                     Lihat Semua Tanggal

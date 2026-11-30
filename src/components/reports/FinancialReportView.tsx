@@ -36,6 +36,26 @@ interface ProfitLossResponse {
     debit: number;
     other: number;
   };
+  paymentMethodStats?: {
+    cash: { amount: number; patientCount: number; transactionCount: number };
+    transfer: { amount: number; patientCount: number; transactionCount: number };
+    qris: { amount: number; patientCount: number; transactionCount: number };
+    debit: { amount: number; patientCount: number; transactionCount: number };
+    other: { amount: number; patientCount: number; transactionCount: number };
+    totalPatients: number;
+    totalTransactions: number;
+  };
+  paymentStatusStats?: {
+    paidPatients: number;
+    partialPatients: number;
+    unpaidPatients: number;
+    dpPatients: number;
+    dpAmount: number;
+    partialPayPatients: number;
+    partialPayAmount: number;
+    fullPayPatients: number;
+    fullPayAmount: number;
+  };
   inventoryValuation?: {
     totalProductsCount: number;
     totalPhysicalStock: number;
@@ -333,6 +353,8 @@ export const FinancialReportView: React.FC = () => {
 
   const operatingExpensesMap = reportData?.expenses?.operatingExpenses || {};
   const paymentMethods = reportData?.paymentMethods;
+  const paymentMethodStats = reportData?.paymentMethodStats;
+  const paymentStatusStats = reportData?.paymentStatusStats;
 
   // Formatted period title
   const getPeriodLabel = () => {
@@ -456,13 +478,54 @@ export const FinancialReportView: React.FC = () => {
       rows.push(['TOTAL OMZET KAS MASUK', maskVal(totalRev)]);
       rows.push([]);
 
-      if (paymentMethods && canSeeFinancials) {
-        rows.push(['RINCIAN JALUR PENERIMAAN PEMBAYARAN', 'NOMINAL (RP)']);
-        rows.push(['Tunai Kasir (CASH)', paymentMethods.cash || 0]);
-        rows.push(['Transfer Bank', paymentMethods.transfer || 0]);
-        rows.push(['QRIS', paymentMethods.qris || 0]);
-        rows.push(['Kartu Debit / EDC', paymentMethods.debit || 0]);
-        rows.push(['Metode Lainnya', paymentMethods.other || 0]);
+      if (paymentMethods) {
+        rows.push(['RINCIAN JALUR PENERIMAAN PEMBAYARAN', 'JUMLAH ORANG', 'JUMLAH TRANSAKSI', 'NOMINAL (RP)']);
+        rows.push([
+          'Tunai Kasir (CASH)',
+          paymentMethodStats?.cash?.patientCount ?? 0,
+          paymentMethodStats?.cash?.transactionCount ?? 0,
+          maskVal(paymentMethods.cash || 0),
+        ]);
+        rows.push([
+          'Transfer Bank',
+          paymentMethodStats?.transfer?.patientCount ?? 0,
+          paymentMethodStats?.transfer?.transactionCount ?? 0,
+          maskVal(paymentMethods.transfer || 0),
+        ]);
+        rows.push([
+          'QRIS',
+          paymentMethodStats?.qris?.patientCount ?? 0,
+          paymentMethodStats?.qris?.transactionCount ?? 0,
+          maskVal(paymentMethods.qris || 0),
+        ]);
+        rows.push([
+          'Kartu Debit / EDC',
+          paymentMethodStats?.debit?.patientCount ?? 0,
+          paymentMethodStats?.debit?.transactionCount ?? 0,
+          maskVal(paymentMethods.debit || 0),
+        ]);
+        rows.push([
+          'Metode Lainnya',
+          paymentMethodStats?.other?.patientCount ?? 0,
+          paymentMethodStats?.other?.transactionCount ?? 0,
+          maskVal(paymentMethods.other || 0),
+        ]);
+        if (paymentMethodStats) {
+          rows.push([
+            'TOTAL PEMBAYAR UNIK & TRANSAKSI',
+            paymentMethodStats.totalPatients,
+            paymentMethodStats.totalTransactions,
+            maskVal(totalRev),
+          ]);
+        }
+        rows.push([]);
+      }
+
+      if (paymentStatusStats) {
+        rows.push(['REKAP STATUS PEMBAYARAN PASIEN', 'JUMLAH ORANG']);
+        rows.push(['Status Lunas (PAID)', paymentStatusStats.paidPatients]);
+        rows.push(['Status DP / Pembayaran Sebagian (PARTIAL)', paymentStatusStats.partialPatients]);
+        rows.push(['Status Belum Bayar (UNPAID)', paymentStatusStats.unpaidPatients]);
         rows.push([]);
       }
 
@@ -1078,28 +1141,80 @@ export const FinancialReportView: React.FC = () => {
                   </div>
                 )}
 
-                {/* Rincian Metode Pembayaran Pasien */}
-                {paymentMethods && totalRev > 0 && canSeeFinancials && (
-                  <div className="pl-6 py-1.5 my-1 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-600 space-y-1">
-                    <div className="font-bold text-slate-700 text-[11px] uppercase tracking-wider">
-                      Rincian Jalur Penerimaan Kasir:
+                {/* Rincian Metode Pembayaran Pasien & Jumlah Orang/Status */}
+                {paymentMethods && (totalRev > 0 || (paymentMethodStats?.totalTransactions ?? 0) > 0) && (
+                  <div className="pl-5 pr-3 py-2.5 my-1.5 bg-slate-50 rounded-xl border border-slate-200/80 text-xs text-slate-600 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200/70">
+                      <span className="font-bold text-slate-800 text-[11px] uppercase tracking-wider">
+                        Rincian Jalur Penerimaan Kasir:
+                      </span>
+                      {paymentMethodStats && (
+                        <span className="text-[11px] font-bold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
+                          Total: {paymentMethodStats.totalPatients} orang ({paymentMethodStats.totalTransactions} trx)
+                        </span>
+                      )}
                     </div>
-                    {paymentMethods.cash > 0 && (
-                      <div className="flex justify-between">
-                        <span>- Tunai Kasir (CASH)</span>
-                        <span className="font-mono">{formatRupiah(paymentMethods.cash)}</span>
-                      </div>
-                    )}
-                    {paymentMethods.transfer > 0 && (
-                      <div className="flex justify-between">
-                        <span>- Transfer Bank</span>
-                        <span className="font-mono">{formatRupiah(paymentMethods.transfer)}</span>
-                      </div>
-                    )}
-                    {paymentMethods.qris > 0 && (
-                      <div className="flex justify-between">
-                        <span>- QRIS</span>
-                        <span className="font-mono">{formatRupiah(paymentMethods.qris)}</span>
+
+                    <div className="space-y-1.5">
+                      {[
+                        { key: 'cash', label: 'Tunai Kasir (CASH)', val: paymentMethods.cash, stat: paymentMethodStats?.cash },
+                        { key: 'transfer', label: 'Transfer Bank', val: paymentMethods.transfer, stat: paymentMethodStats?.transfer },
+                        { key: 'qris', label: 'QRIS', val: paymentMethods.qris, stat: paymentMethodStats?.qris },
+                        { key: 'debit', label: 'Kartu Debit / EDC', val: paymentMethods.debit, stat: paymentMethodStats?.debit },
+                        { key: 'other', label: 'Metode Lainnya', val: paymentMethods.other, stat: paymentMethodStats?.other },
+                      ]
+                        .filter((row) => row.val > 0 || (row.stat?.transactionCount ?? 0) > 0)
+                        .map((row) => (
+                          <div key={row.key} className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>- {row.label}</span>
+                              {row.stat && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded bg-white text-slate-800 border border-slate-200 text-[10.5px] font-bold">
+                                  {row.stat.patientCount} orang
+                                  {row.stat.transactionCount > row.stat.patientCount
+                                    ? ` (${row.stat.transactionCount} trx)`
+                                    : ''}
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono font-semibold text-slate-800">
+                              {formatRupiah(row.val)}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+
+                    {paymentStatusStats && (
+                      <div className="pt-2 mt-1.5 border-t border-slate-200/80 space-y-1.5">
+                        <div className="font-bold text-slate-700 text-[10.5px] uppercase tracking-wider">
+                          Status Pembayaran Pasien:
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                            Lunas: {paymentStatusStats.paidPatients} orang
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold">
+                            DP / Sebagian: {paymentStatusStats.partialPatients} orang
+                          </span>
+                          {paymentStatusStats.unpaidPatients > 0 && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold">
+                              Belum Lunas: {paymentStatusStats.unpaidPatients} orang
+                            </span>
+                          )}
+                        </div>
+                        {(paymentStatusStats.dpPatients > 0 || paymentStatusStats.fullPayPatients > 0 || paymentStatusStats.partialPayPatients > 0) && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-slate-500">
+                            {paymentStatusStats.fullPayPatients > 0 && (
+                              <span>• Pelunasan Kasir: <strong className="text-slate-700">{paymentStatusStats.fullPayPatients} orang</strong></span>
+                            )}
+                            {paymentStatusStats.dpPatients > 0 && (
+                              <span>• Pembayaran DP: <strong className="text-slate-700">{paymentStatusStats.dpPatients} orang</strong></span>
+                            )}
+                            {paymentStatusStats.partialPayPatients > 0 && (
+                              <span>• Cicilan / Bertahap: <strong className="text-slate-700">{paymentStatusStats.partialPayPatients} orang</strong></span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

@@ -373,6 +373,7 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .inline-flex { display: inline-flex !important; }
     .inline-block { display: inline-block !important; }
     .flex-col { flex-direction: column !important; }
+    .flex-wrap { flex-wrap: wrap !important; }
     .flex-1 { flex: 1 1 0% !important; }
     .items-center { align-items: center !important; }
     .items-start { align-items: flex-start !important; }
@@ -387,6 +388,8 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .gap-3 { gap: 12px !important; }
     .gap-4 { gap: 16px !important; }
     .gap-6 { gap: 24px !important; }
+    .gap-x-3 { column-gap: 12px !important; }
+    .gap-y-1 { row-gap: 4px !important; }
     .shrink-0 { flex-shrink: 0 !important; }
 
     .space-y-1 > :not(:first-child) { margin-top: 4px !important; }
@@ -398,13 +401,19 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .divide-x > :not(:first-child) { border-left: 1px solid #cbd5e1 !important; }
 
     .pr-2 { padding-right: 8px !important; }
+    .pr-3 { padding-right: 12px !important; }
     .pr-4 { padding-right: 16px !important; }
     .pl-1 { padding-left: 4px !important; }
     .pl-2 { padding-left: 8px !important; }
     .pl-3 { padding-left: 12px !important; }
     .pl-4 { padding-left: 16px !important; }
+    .pl-5 { padding-left: 20px !important; }
+    .pl-6 { padding-left: 24px !important; }
     .px-2 { padding-left: 8px !important; padding-right: 8px !important; }
     .py-0\.5 { padding-top: 2px !important; padding-bottom: 2px !important; }
+    .py-1\.5 { padding-top: 6px !important; padding-bottom: 6px !important; }
+    .py-2 { padding-top: 8px !important; padding-bottom: 8px !important; }
+    .py-2\.5 { padding-top: 10px !important; padding-bottom: 10px !important; }
     .pb-1 { padding-bottom: 4px !important; }
     .pt-1\.5 { padding-top: 6px !important; }
     .pt-2 { padding-top: 8px !important; }
@@ -412,6 +421,7 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .ml-2 { margin-left: 8px !important; }
     .mr-1\.5 { margin-right: 6px !important; }
     .mt-1 { margin-top: 4px !important; }
+    .mt-1\.5 { margin-top: 6px !important; }
     .mt-2 { margin-top: 8px !important; }
     .mt-3 { margin-top: 12px !important; }
     .mt-4 { margin-top: 16px !important; }
@@ -419,6 +429,7 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .mb-1\.5 { margin-bottom: 6px !important; }
     .mb-2 { margin-bottom: 8px !important; }
     .mb-4 { margin-bottom: 16px !important; }
+    .my-1\.5 { margin-top: 6px !important; margin-bottom: 6px !important; }
     .my-3 { margin-top: 12px !important; margin-bottom: 12px !important; }
     .my-4 { margin-top: 16px !important; margin-bottom: 16px !important; }
     .my-5 { margin-top: 20px !important; margin-bottom: 20px !important; }
@@ -535,6 +546,12 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .bg-white { background-color: #ffffff !important; }
     .bg-slate-50 { background-color: #f8fafc !important; }
     .bg-slate-100 { background-color: #f1f5f9 !important; }
+    .bg-emerald-50 { background-color: #ecfdf5 !important; }
+    .bg-amber-50 { background-color: #fffbeb !important; }
+    .bg-rose-50 { background-color: #fff1f2 !important; }
+    .border-emerald-200 { border-color: #a7f3d0 !important; }
+    .border-amber-200 { border-color: #fde68a !important; }
+    .border-rose-200 { border-color: #fecdd3 !important; }
     .bg-slate-900 { background-color: #0f172a !important; color: #ffffff !important; }
     .text-white { color: #ffffff !important; }
     .text-slate-950 { color: #020617 !important; }
@@ -547,6 +564,8 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .text-sky-900 { color: #0c4a6e !important; }
     .text-emerald-800 { color: #065f46 !important; }
     .text-emerald-900 { color: #064e3b !important; }
+    .text-amber-800 { color: #92400e !important; }
+    .text-rose-700 { color: #be123c !important; }
 
     /* Checkbox & Radio boxes in print */
     input[type="checkbox"], input[type="radio"] {

@@ -9280,13 +9280,140 @@ app.get('/api/reports/profit-loss', async (req, res) => {
     const totalBeban = totalOperatingExpense + totalDoctorFee + totalEmployeeFee + totalSalaries + productHppTotal;
     const netProfit = totalRevenue - totalBeban;
 
+    // Fetch invoices for patient mapping & status breakdown
+    let allInvoicesForMap = await db.select().from(invoices);
+    allInvoicesForMap = filterByBranch(allInvoicesForMap, branchFilter);
+    const invoiceMap = new Map<number, typeof allInvoicesForMap[number]>();
+    for (const inv of allInvoicesForMap) {
+      invoiceMap.set(inv.id, inv);
+    }
+
+    const getMethodBucket = (method?: string | null) => {
+      const m = (method || '').toUpperCase().trim();
+      if (m === 'CASH') return 'cash' as const;
+      if (m === 'TRANSFER') return 'transfer' as const;
+      if (m === 'QRIS') return 'qris' as const;
+      if (m === 'DEBIT') return 'debit' as const;
+      return 'other' as const;
+    };
+
+    const getPatientKeyFromPayment = (p: typeof pms[number]) => {
+      const inv = invoiceMap.get(p.invoiceId);
+      return inv?.patientId ? `PAT-${inv.patientId}` : `INV-${p.invoiceId}`;
+    };
+
+    const methodBuckets: Record<'cash' | 'transfer' | 'qris' | 'debit' | 'other', { amount: number; trxCount: number; patients: Set<string> }> = {
+      cash: { amount: 0, trxCount: 0, patients: new Set() },
+      transfer: { amount: 0, trxCount: 0, patients: new Set() },
+      qris: { amount: 0, trxCount: 0, patients: new Set() },
+      debit: { amount: 0, trxCount: 0, patients: new Set() },
+      other: { amount: 0, trxCount: 0, patients: new Set() },
+    };
+
+    const allPayingPatients = new Set<string>();
+    const dpPatientsSet = new Set<string>();
+    const partialPayPatientsSet = new Set<string>();
+    const fullPayPatientsSet = new Set<string>();
+    let dpAmount = 0;
+    let partialPayAmount = 0;
+    let fullPayAmount = 0;
+
+    for (const p of pms) {
+      const bucket = getMethodBucket(p.paymentMethod);
+      const patKey = getPatientKeyFromPayment(p);
+      methodBuckets[bucket].amount += p.amount || 0;
+      methodBuckets[bucket].trxCount += 1;
+      methodBuckets[bucket].patients.add(patKey);
+      allPayingPatients.add(patKey);
+
+      const pType = (p.paymentType || '').toUpperCase().trim();
+      if (pType === 'DP') {
+        dpPatientsSet.add(patKey);
+        dpAmount += p.amount || 0;
+      } else if (pType === 'PARTIAL') {
+        partialPayPatientsSet.add(patKey);
+        partialPayAmount += p.amount || 0;
+      } else if (pType === 'FULL_PAYMENT') {
+        fullPayPatientsSet.add(patKey);
+        fullPayAmount += p.amount || 0;
+      }
+    }
+
+    // Invoice status counts for invoices active/created in this period or paid in this period
+    const paidInvIdSet = new Set(pms.map(p => p.invoiceId));
+    const periodInvoices = allInvoicesForMap.filter(inv => {
+      if (inv.status === 'CANCELLED' || inv.status === 'REFUNDED') return false;
+      if (isAllTime) return true;
+      if (paidInvIdSet.has(inv.id)) return true;
+      const d = inv.invoiceDate || '';
+      if (startDate && d < startDate) return false;
+      if (endDate && d > endDate) return false;
+      return true;
+    });
+
+    const paidStatusPatients = new Set<string>();
+    const partialStatusPatients = new Set<string>();
+    const unpaidStatusPatients = new Set<string>();
+    for (const inv of periodInvoices) {
+      const patKey = inv.patientId ? `PAT-${inv.patientId}` : `INV-${inv.id}`;
+      if (inv.status === 'PAID' || inv.remainingAmount === 0) {
+        paidStatusPatients.add(patKey);
+      } else if (inv.status === 'PARTIAL' || inv.paidAmount > 0) {
+        partialStatusPatients.add(patKey);
+      } else {
+        unpaidStatusPatients.add(patKey);
+      }
+    }
+
     // Payment methods summary
     const paymentMethodsSummary = {
-      cash: pms.filter(p => p.paymentMethod === 'CASH').reduce((acc, p) => acc + p.amount, 0),
-      transfer: pms.filter(p => p.paymentMethod === 'TRANSFER').reduce((acc, p) => acc + p.amount, 0),
-      qris: pms.filter(p => p.paymentMethod === 'QRIS').reduce((acc, p) => acc + p.amount, 0),
-      debit: pms.filter(p => p.paymentMethod === 'DEBIT').reduce((acc, p) => acc + p.amount, 0),
-      other: pms.filter(p => !['CASH', 'TRANSFER', 'QRIS', 'DEBIT'].includes(p.paymentMethod)).reduce((acc, p) => acc + p.amount, 0),
+      cash: methodBuckets.cash.amount,
+      transfer: methodBuckets.transfer.amount,
+      qris: methodBuckets.qris.amount,
+      debit: methodBuckets.debit.amount,
+      other: methodBuckets.other.amount,
+    };
+
+    const paymentMethodStats = {
+      cash: {
+        amount: methodBuckets.cash.amount,
+        patientCount: methodBuckets.cash.patients.size,
+        transactionCount: methodBuckets.cash.trxCount,
+      },
+      transfer: {
+        amount: methodBuckets.transfer.amount,
+        patientCount: methodBuckets.transfer.patients.size,
+        transactionCount: methodBuckets.transfer.trxCount,
+      },
+      qris: {
+        amount: methodBuckets.qris.amount,
+        patientCount: methodBuckets.qris.patients.size,
+        transactionCount: methodBuckets.qris.trxCount,
+      },
+      debit: {
+        amount: methodBuckets.debit.amount,
+        patientCount: methodBuckets.debit.patients.size,
+        transactionCount: methodBuckets.debit.trxCount,
+      },
+      other: {
+        amount: methodBuckets.other.amount,
+        patientCount: methodBuckets.other.patients.size,
+        transactionCount: methodBuckets.other.trxCount,
+      },
+      totalPatients: allPayingPatients.size,
+      totalTransactions: pms.length,
+    };
+
+    const paymentStatusStats = {
+      paidPatients: paidStatusPatients.size,
+      partialPatients: partialStatusPatients.size,
+      unpaidPatients: unpaidStatusPatients.size,
+      dpPatients: dpPatientsSet.size,
+      dpAmount,
+      partialPayPatients: partialPayPatientsSet.size,
+      partialPayAmount,
+      fullPayPatients: fullPayPatientsSet.size,
+      fullPayAmount,
     };
 
     res.json({
@@ -9306,6 +9433,8 @@ app.get('/api/reports/profit-loss', async (req, res) => {
         other: 0,
       },
       paymentMethods: paymentMethodsSummary,
+      paymentMethodStats,
+      paymentStatusStats,
       inventoryValuation: {
         totalProductsCount: allProducts.length,
         totalPhysicalStock,
