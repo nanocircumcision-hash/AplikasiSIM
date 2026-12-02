@@ -73,7 +73,7 @@ const categoryThemes = {
     activeIconBg: 'bg-white/20 text-white',
   },
   SDM: {
-    label: 'SDM & PAYROLL',
+    label: 'SDM & KARYAWAN',
     badgeClass: 'text-rose-950 bg-rose-100/80 border-rose-200',
     dotClass: 'bg-rose-500',
     inactiveIconBg: 'bg-rose-50 text-rose-600 group-hover:bg-rose-100 group-hover:text-rose-700',
@@ -139,7 +139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       category: 'Pelayanan Khitan',
     },
 
-    // 3. Keuangan (Kasir, invoice, fee dokter, laporan produk, laba rugi, stok barang, beban operasional, laporan keuangan)
+    // 3. Keuangan (Kasir, invoice, fee dokter, penggajian & komisi, beban operasional, stok barang, laporan produk, laba rugi, laporan keuangan)
     {
       id: 'cashier',
       label: 'Kasir & Invoice',
@@ -153,6 +153,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Fee Dokter',
       icon: DollarSign,
       allowedRoles: ['admin', 'owner', 'doctor'],
+      category: 'Keuangan',
+    },
+    {
+      id: 'payroll',
+      label: 'Penggajian & Komisi',
+      icon: CreditCard,
+      allowedRoles: ['admin', 'owner'],
       category: 'Keuangan',
     },
     {
@@ -184,7 +191,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       category: 'Keuangan',
     },
 
-    // 4. SDM (Data karyawan, dokter karyawan, payroll)
+    // 4. SDM (Data karyawan, dokter & karyawan)
     {
       id: 'employees',
       label: 'Data Karyawan',
@@ -196,13 +203,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'master-staff',
       label: 'Dokter & Karyawan',
       icon: Users,
-      allowedRoles: ['admin', 'owner'],
-      category: 'SDM',
-    },
-    {
-      id: 'payroll',
-      label: 'Penggajian & Komisi',
-      icon: CreditCard,
       allowedRoles: ['admin', 'owner'],
       category: 'SDM',
     },

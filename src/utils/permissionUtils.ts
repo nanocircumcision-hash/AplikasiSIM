@@ -127,6 +127,13 @@ export const AVAILABLE_MENU_PERMISSIONS: MenuPermissionItem[] = [
     defaultRoles: ['owner', 'admin'],
   },
   {
+    id: 'payroll',
+    label: 'Penggajian & Komisi Payroll',
+    category: 'Keuangan',
+    description: 'Perhitungan gaji pokok, tunjangan, komisi tindakan & cetak slip gaji.',
+    defaultRoles: ['owner', 'admin'],
+  },
+  {
     id: 'view_revenue_profit',
     label: 'Lihat Omset & Keuntungan Finansial',
     category: 'Keuangan',
@@ -147,13 +154,6 @@ export const AVAILABLE_MENU_PERMISSIONS: MenuPermissionItem[] = [
     label: 'Master Dokter & Nakes',
     category: 'SDM',
     description: 'Konfigurasi tarif jasa dokter, bagi hasil nakes, dan spesialisasi tim medis.',
-    defaultRoles: ['owner', 'admin'],
-  },
-  {
-    id: 'payroll',
-    label: 'Penggajian & Komisi Payroll',
-    category: 'SDM',
-    description: 'Perhitungan gaji pokok, tunjangan, komisi tindakan & cetak slip gaji.',
     defaultRoles: ['owner', 'admin'],
   },
 
