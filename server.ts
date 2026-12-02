@@ -1676,6 +1676,9 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
         createdCount++;
       } else {
         for (const ef of existingFees) {
+          if (ef.status === 'CANCELLED') {
+            continue;
+          }
           let needUpdate = false;
           const updateObj: any = {};
 
@@ -1683,19 +1686,19 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
             updateObj.feeAmount = standardFee;
             needUpdate = true;
           }
-          if (!ef.methodName || ef.methodName !== feeCalc.methodName) {
+          if (!ef.methodName || (ef.status === 'PENDING' && ef.methodName !== feeCalc.methodName)) {
             updateObj.methodName = feeCalc.methodName;
             needUpdate = true;
           }
-          if (!ef.patientCondition || ef.patientCondition !== feeCalc.patientCondition) {
+          if (!ef.patientCondition || (ef.status === 'PENDING' && ef.patientCondition !== feeCalc.patientCondition)) {
             updateObj.patientCondition = feeCalc.patientCondition;
             needUpdate = true;
           }
-          if (!ef.serviceType || ef.serviceType !== feeCalc.serviceType) {
+          if (!ef.serviceType || (ef.status === 'PENDING' && ef.serviceType !== feeCalc.serviceType)) {
             updateObj.serviceType = feeCalc.serviceType;
             needUpdate = true;
           }
-          if (!ef.branchCode || ef.branchCode !== branch) {
+          if (!ef.branchCode || (ef.status === 'PENDING' && ef.branchCode !== branch)) {
             updateObj.branchCode = branch;
             needUpdate = true;
           }
@@ -8458,46 +8461,179 @@ app.post('/api/doctor-fees', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// Update Fee Manual Dokter
+async function isOwnerOrSuperAdmin(req: AuthRequest): Promise<boolean> {
+  const allowedRoles = ['owner', 'super_admin', 'superadmin', 'super admin', 'master'];
+  const normalize = (r?: string | null) => String(r || '').trim().toLowerCase();
+  try {
+    const uid = req.user?.uid;
+    const email = req.user?.email;
+    const matched = await db.select().from(users).where(
+      or(
+        uid ? eq(users.uid, String(uid)) : sql`false`,
+        email ? eq(users.email, String(email)) : sql`false`
+      )
+    ).limit(1);
+    if (matched.length > 0) {
+      if (!matched[0].isActive) return false;
+      return allowedRoles.includes(normalize(matched[0].role));
+    }
+  } catch {
+    // Fallback to verified token role if user lookup fails
+  }
+  return allowedRoles.includes(normalize(req.user?.role));
+}
+
+// Update Fee Dokter (Khusus Owner / Super Admin — termasuk fee berstatus APPROVED)
 app.put('/api/doctor-fees/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
+    if (!(await isOwnerOrSuperAdmin(req))) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Hanya Owner atau Super Admin yang berwenang mengedit data fee dokter.',
+      });
+    }
+
     const feeId = Number(req.params.id);
-    const { feeAmount, title, notes, feeDate, status } = req.body;
+    if (!Number.isInteger(feeId) || feeId <= 0) {
+      return res.status(400).json({ error: 'ID fee dokter tidak valid' });
+    }
+
+    const { doctorId, feeAmount, title, notes, feeDate, status, methodName, patientCondition, serviceType } = req.body;
     const existing = await db.select().from(doctorFeeTransactions).where(eq(doctorFeeTransactions.id, feeId));
     if (existing.length === 0) return res.status(404).json({ error: 'Data fee tidak ditemukan' });
-    if (existing[0].status === 'PAID') {
+
+    const current = existing[0];
+    if (current.status === 'PAID') {
       return res.status(400).json({ error: 'Fee yang sudah berstatus LUNAS (PAID) tidak dapat diubah' });
+    }
+    if (current.status === 'CANCELLED') {
+      return res.status(400).json({ error: 'Fee yang sudah dibatalkan/dihapus tidak dapat diubah' });
     }
 
     const updateData: any = {};
-    if (feeAmount !== undefined) updateData.feeAmount = Math.round(Number(feeAmount));
-    if (title !== undefined) updateData.title = title;
-    if (notes !== undefined) updateData.notes = notes;
-    if (feeDate !== undefined) updateData.feeDate = feeDate;
-    if (status !== undefined) updateData.status = status;
+
+    if (doctorId !== undefined && doctorId !== null && Number(doctorId) !== current.doctorId) {
+      const targetDocId = Number(doctorId);
+      if (!Number.isInteger(targetDocId) || targetDocId <= 0) {
+        return res.status(400).json({ error: 'Dokter yang dipilih tidak valid' });
+      }
+      const docRows = await db.select().from(doctors).where(eq(doctors.id, targetDocId)).limit(1);
+      if (docRows.length === 0) {
+        return res.status(404).json({ error: 'Data dokter tujuan tidak ditemukan' });
+      }
+      updateData.doctorId = targetDocId;
+    }
+
+    if (feeAmount !== undefined) {
+      const parsedAmount = Number(feeAmount);
+      if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+        return res.status(400).json({ error: 'Nominal fee dokter harus berupa angka >= 0' });
+      }
+      updateData.feeAmount = Math.round(parsedAmount);
+    }
+
+    if (title !== undefined) updateData.title = String(title).trim();
+    if (notes !== undefined) updateData.notes = String(notes).trim();
+    if (methodName !== undefined) updateData.methodName = String(methodName).trim();
+    if (patientCondition !== undefined) updateData.patientCondition = String(patientCondition).trim().toUpperCase();
+
+    if (feeDate !== undefined) {
+      const cleanDate = String(feeDate).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+        return res.status(400).json({ error: 'Format tanggal fee tidak valid (YYYY-MM-DD)' });
+      }
+      updateData.feeDate = cleanDate;
+    }
+
+    if (serviceType !== undefined) {
+      const cleanSvc = String(serviceType).trim().toUpperCase();
+      if (cleanSvc === 'VIP' || cleanSvc === 'REGULER') {
+        updateData.serviceType = cleanSvc;
+        const allCats = await db.select().from(patientCategories);
+        const targetCat = allCats.find(c =>
+          cleanSvc === 'VIP'
+            ? (c.code || '').toUpperCase().includes('VIP') || (c.name || '').toUpperCase().includes('VIP')
+            : !(c.code || '').toUpperCase().includes('VIP') && !(c.name || '').toUpperCase().includes('VIP')
+        );
+        if (targetCat) {
+          updateData.patientCategoryId = targetCat.id;
+        }
+      }
+    }
+
+    if (status !== undefined) {
+      const cleanStatus = String(status).trim().toUpperCase();
+      if (cleanStatus !== 'PENDING' && cleanStatus !== 'APPROVED') {
+        return res.status(400).json({ error: 'Status edit hanya mendukung PENDING atau APPROVED' });
+      }
+      updateData.status = cleanStatus;
+      updateData.approvedAt = cleanStatus === 'APPROVED' ? (current.approvedAt || new Date()) : null;
+    }
+
+    if (Object.keys(updateData).length === 0) {
+      return res.json({ success: true });
+    }
 
     await db.update(doctorFeeTransactions).set(updateData).where(eq(doctorFeeTransactions.id, feeId));
-    await recordAudit('UPDATE', 'DOCTOR_FEE', existing[0].feeNumber, req.user?.email || 'Admin', `Update fee dokter`);
+    await recordAudit(
+      'UPDATE',
+      'DOCTOR_FEE',
+      current.feeNumber,
+      req.user?.email || 'Owner/SuperAdmin',
+      `Edit fee dokter ${current.feeNumber} (status: ${current.status} -> ${updateData.status || current.status}, nominal: Rp ${Number(current.feeAmount).toLocaleString('id-ID')} -> Rp ${Number(updateData.feeAmount ?? current.feeAmount).toLocaleString('id-ID')})`
+    );
     res.json({ success: true });
   } catch (err: any) {
+    console.error('Error updating doctor fee:', err);
     res.status(500).json({ error: 'Gagal mengubah fee dokter' });
   }
 });
 
-// Delete Fee Manual Dokter
+// Delete Fee Dokter (Khusus Owner / Super Admin — termasuk fee berstatus APPROVED)
 app.delete('/api/doctor-fees/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
+    if (!(await isOwnerOrSuperAdmin(req))) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Hanya Owner atau Super Admin yang berwenang menghapus data fee dokter.',
+      });
+    }
+
     const feeId = Number(req.params.id);
+    if (!Number.isInteger(feeId) || feeId <= 0) {
+      return res.status(400).json({ error: 'ID fee dokter tidak valid' });
+    }
+
     const existing = await db.select().from(doctorFeeTransactions).where(eq(doctorFeeTransactions.id, feeId));
     if (existing.length === 0) return res.status(404).json({ error: 'Data fee tidak ditemukan' });
-    if (existing[0].status === 'PAID') {
+
+    const current = existing[0];
+    if (current.status === 'PAID') {
       return res.status(400).json({ error: 'Fee yang sudah berstatus LUNAS (PAID) tidak dapat dihapus' });
     }
 
-    await db.delete(doctorFeeTransactions).where(eq(doctorFeeTransactions.id, feeId));
-    await recordAudit('DELETE', 'DOCTOR_FEE', existing[0].feeNumber, req.user?.email || 'Admin', `Menghapus fee dokter ${existing[0].feeNumber}`);
+    const actor = req.user?.name || req.user?.email || 'Owner/SuperAdmin';
+    const isLinkedToProcedure = current.feeType !== 'MANUAL_ADDITIONAL' || Boolean(current.procedureId) || Boolean(current.bookingId);
+
+    if (isLinkedToProcedure) {
+      // Soft-delete (CANCELLED) agar tidak otomatis dibuat ulang oleh auto-sync tindakan selesai
+      const deletedNote = `[Dihapus oleh ${actor} pada ${new Date().toISOString().split('T')[0]}]`;
+      await db.update(doctorFeeTransactions).set({
+        status: 'CANCELLED',
+        notes: current.notes ? `${current.notes} ${deletedNote}` : deletedNote,
+      }).where(eq(doctorFeeTransactions.id, feeId));
+    } else {
+      await db.delete(doctorFeeTransactions).where(eq(doctorFeeTransactions.id, feeId));
+    }
+
+    await recordAudit(
+      'DELETE',
+      'DOCTOR_FEE',
+      current.feeNumber,
+      req.user?.email || 'Owner/SuperAdmin',
+      `Menghapus fee dokter ${current.feeNumber} (${current.status}, Rp ${Number(current.feeAmount).toLocaleString('id-ID')})`
+    );
     res.json({ success: true });
   } catch (err: any) {
+    console.error('Error deleting doctor fee:', err);
     res.status(500).json({ error: 'Gagal menghapus fee dokter' });
   }
 });

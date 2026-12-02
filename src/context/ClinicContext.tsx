@@ -822,7 +822,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       const result = await res.json();
       if (!res.ok) {
-        showToast(result.error || 'Gagal mengubah fee manual dokter', 'error');
+        showToast(result.error || 'Gagal mengubah fee dokter', 'error');
         return { success: false, error: result.error };
       }
       showToast('Fee dokter berhasil diperbarui', 'success');
@@ -845,7 +845,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         showToast(result.error || 'Gagal menghapus fee dokter', 'error');
         return { success: false, error: result.error };
       }
-      showToast('Fee tambahan manual dokter berhasil dihapus', 'success');
+      showToast('Data fee dokter berhasil dihapus', 'success');
       await refreshAllData();
       return { success: true };
     } catch (err: any) {

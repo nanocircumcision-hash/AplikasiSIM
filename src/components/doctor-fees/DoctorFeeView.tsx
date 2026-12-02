@@ -7,7 +7,7 @@ import {
   Settings, RefreshCw, Layers, Search, Save, Edit3, Sliders,
   Check, Activity, Award, CreditCard, ChevronRight
 } from 'lucide-react';
-import { DoctorMethodFeeRule, PatientConditionType } from '../../types';
+import { DoctorFeeTransaction, DoctorMethodFeeRule, PatientConditionType } from '../../types';
 
 export const DoctorFeeView: React.FC = () => {
   const { 
@@ -16,6 +16,7 @@ export const DoctorFeeView: React.FC = () => {
     patients,
     doctorMethodFees,
     circumcisionMethods,
+    updateDoctorFee,
     updateDoctorFeeStatus, 
     createDoctorFee,
     deleteDoctorFee,
@@ -82,6 +83,31 @@ export const DoctorFeeView: React.FC = () => {
 
   const [processingFeeId, setProcessingFeeId] = useState<number | null>(null);
 
+  // Strict Owner / Super Admin authority for editing/deleting approved doctor fees
+  const isOwnerOrSuperAdmin = useMemo(() => {
+    const role = (currentUser?.role || '').trim().toLowerCase();
+    return role === 'owner' || role === 'super_admin' || role === 'superadmin' || role === 'super admin' || role === 'master';
+  }, [currentUser]);
+
+  // Modal: Edit Fee Dokter (Owner / Super Admin only)
+  const [editingFee, setEditingFee] = useState<DoctorFeeTransaction | null>(null);
+  const [editFeeForm, setEditFeeForm] = useState({
+    doctorId: 0,
+    feeAmount: 0,
+    feeDate: '',
+    title: '',
+    methodName: '',
+    patientCondition: 'STANDAR',
+    serviceType: 'REGULER' as 'REGULER' | 'VIP',
+    status: 'APPROVED' as 'PENDING' | 'APPROVED',
+    notes: '',
+  });
+  const [isSavingEditFee, setIsSavingEditFee] = useState(false);
+
+  // Modal: Konfirmasi Hapus Fee Dokter (Owner / Super Admin only)
+  const [deletingFee, setDeletingFee] = useState<DoctorFeeTransaction | null>(null);
+  const [isDeletingFee, setIsDeletingFee] = useState(false);
+
   const formatRupiah = (val: number) => {
     return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val || 0);
   };
@@ -90,7 +116,7 @@ export const DoctorFeeView: React.FC = () => {
   const filteredFees = useMemo(() => {
     return doctorFees.filter((f) => {
       const matchesDoctor = selectedDoctorFilter === 'ALL' || String(f.doctorId) === selectedDoctorFilter;
-      const matchesStatus = selectedStatusFilter === 'ALL' || f.status === selectedStatusFilter;
+      const matchesStatus = selectedStatusFilter === 'ALL' ? f.status !== 'CANCELLED' : f.status === selectedStatusFilter;
       const matchesType = selectedTypeFilter === 'ALL' || 
         (selectedTypeFilter === 'MANUAL_ADDITIONAL' ? f.feeType === 'MANUAL_ADDITIONAL' : f.feeType !== 'MANUAL_ADDITIONAL');
       
@@ -161,7 +187,7 @@ export const DoctorFeeView: React.FC = () => {
   // ---------------- DOCTOR SUMMARY RECAP ----------------
   const doctorSummaries = useMemo(() => {
     return doctors.map(doc => {
-      const docFees = doctorFees.filter(f => f.doctorId === doc.id);
+      const docFees = doctorFees.filter(f => f.doctorId === doc.id && f.status !== 'CANCELLED');
       const totalAmount = docFees.reduce((sum, f) => sum + f.feeAmount, 0);
       const pendingAmount = docFees.filter(f => f.status === 'PENDING').reduce((sum, f) => sum + f.feeAmount, 0);
       const approvedAmount = docFees.filter(f => f.status === 'APPROVED').reduce((sum, f) => sum + f.feeAmount, 0);
@@ -255,9 +281,86 @@ export const DoctorFeeView: React.FC = () => {
     }
   };
 
-  const handleDeleteFee = async (feeId: number, feeNumber: string) => {
-    if (!window.confirm(`Yakin ingin menghapus fee tambahan ${feeNumber}?`)) return;
-    await deleteDoctorFee(feeId);
+  const handleOpenEditFee = (fee: DoctorFeeTransaction) => {
+    if (!isOwnerOrSuperAdmin) {
+      showToast('Akses Ditolak: Hanya Owner atau Super Admin yang dapat mengedit fee dokter.', 'error');
+      return;
+    }
+    if (fee.status === 'PAID') {
+      showToast('Fee yang sudah berstatus LUNAS (PAID) tidak dapat diubah.', 'error');
+      return;
+    }
+    const isVip = (fee.serviceType || '').toUpperCase() === 'VIP' || (fee.categoryCode || '').toUpperCase().includes('VIP');
+    setEditingFee(fee);
+    setEditFeeForm({
+      doctorId: fee.doctorId,
+      feeAmount: fee.feeAmount,
+      feeDate: fee.feeDate || new Date().toISOString().slice(0, 10),
+      title: fee.title || '',
+      methodName: fee.methodName || fee.packageName || '',
+      patientCondition: (fee.patientCondition || 'STANDAR').toUpperCase(),
+      serviceType: isVip ? 'VIP' : 'REGULER',
+      status: fee.status === 'PENDING' ? 'PENDING' : 'APPROVED',
+      notes: fee.notes || '',
+    });
+  };
+
+  const handleSaveEditFee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFee || !isOwnerOrSuperAdmin) return;
+    if (isNaN(Number(editFeeForm.feeAmount)) || Number(editFeeForm.feeAmount) < 0) {
+      showToast('Nominal fee dokter tidak valid', 'error');
+      return;
+    }
+    try {
+      setIsSavingEditFee(true);
+      const isManual = editingFee.feeType === 'MANUAL_ADDITIONAL';
+      const payload: any = {
+        doctorId: Number(editFeeForm.doctorId),
+        feeAmount: Math.round(Number(editFeeForm.feeAmount)),
+        feeDate: editFeeForm.feeDate,
+        status: editFeeForm.status,
+        notes: editFeeForm.notes.trim(),
+      };
+      if (isManual) {
+        payload.title = editFeeForm.title.trim() || 'Fee Tambahan Dokter';
+      } else {
+        payload.methodName = editFeeForm.methodName.trim();
+        payload.patientCondition = editFeeForm.patientCondition;
+        payload.serviceType = editFeeForm.serviceType;
+      }
+      const res = await updateDoctorFee(editingFee.id, payload);
+      if (res.success) {
+        setEditingFee(null);
+      }
+    } finally {
+      setIsSavingEditFee(false);
+    }
+  };
+
+  const handleOpenDeleteFee = (fee: DoctorFeeTransaction) => {
+    if (!isOwnerOrSuperAdmin) {
+      showToast('Akses Ditolak: Hanya Owner atau Super Admin yang dapat menghapus fee dokter.', 'error');
+      return;
+    }
+    if (fee.status === 'PAID') {
+      showToast('Fee yang sudah berstatus LUNAS (PAID) tidak dapat dihapus.', 'error');
+      return;
+    }
+    setDeletingFee(fee);
+  };
+
+  const handleConfirmDeleteFee = async () => {
+    if (!deletingFee || !isOwnerOrSuperAdmin) return;
+    try {
+      setIsDeletingFee(true);
+      const res = await deleteDoctorFee(deletingFee.id);
+      if (res.success) {
+        setDeletingFee(null);
+      }
+    } finally {
+      setIsDeletingFee(false);
+    }
   };
 
   // Local Rate Changes
@@ -722,38 +825,51 @@ export const DoctorFeeView: React.FC = () => {
                             </span>
                           </td>
 
-                          <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
-                            {fee.status === 'PENDING' && (
-                              <button
-                                disabled={processingFeeId === fee.id}
-                                onClick={() => handleUpdateStatus(fee.id, 'APPROVED')}
-                                className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer transition-all shadow-xs"
-                              >
-                                {processingFeeId === fee.id ? '...' : 'Approve'}
-                              </button>
-                            )}
-                            {fee.status === 'APPROVED' && (
-                              <button
-                                disabled={processingFeeId === fee.id}
-                                onClick={() => handleUpdateStatus(fee.id, 'PAID')}
-                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer transition-all shadow-xs"
-                              >
-                                {processingFeeId === fee.id ? '...' : 'Cairkan'}
-                              </button>
-                            )}
-                            {fee.status === 'PAID' && (
-                              <span className="text-xs font-bold text-emerald-600">Lunas</span>
-                            )}
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {fee.status === 'PENDING' && (
+                                <button
+                                  disabled={processingFeeId === fee.id}
+                                  onClick={() => handleUpdateStatus(fee.id, 'APPROVED')}
+                                  className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer transition-all shadow-xs"
+                                >
+                                  {processingFeeId === fee.id ? '...' : 'Approve'}
+                                </button>
+                              )}
+                              {fee.status === 'APPROVED' && (
+                                <button
+                                  disabled={processingFeeId === fee.id}
+                                  onClick={() => handleUpdateStatus(fee.id, 'PAID')}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer transition-all shadow-xs"
+                                >
+                                  {processingFeeId === fee.id ? '...' : 'Cairkan'}
+                                </button>
+                              )}
+                              {fee.status === 'PAID' && (
+                                <span className="text-xs font-bold text-emerald-600">Lunas</span>
+                              )}
 
-                            {isManual && fee.status !== 'PAID' && (
-                              <button
-                                onClick={() => handleDeleteFee(fee.id, fee.feeNumber)}
-                                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
-                                title="Hapus Fee Tambahan Manual"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                              {fee.status !== 'PAID' && fee.status !== 'CANCELLED' && isOwnerOrSuperAdmin && (
+                                <>
+                                  <button
+                                    onClick={() => handleOpenEditFee(fee)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
+                                    title="Edit Fee Dokter (Khusus Owner / Super Admin)"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    onClick={() => handleOpenDeleteFee(fee)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
+                                    title="Hapus Fee Dokter (Khusus Owner / Super Admin)"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Hapus</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1604,6 +1720,297 @@ export const DoctorFeeView: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL: EDIT FEE DOKTER (OWNER / SUPER ADMIN) ================= */}
+      {editingFee && isOwnerOrSuperAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="p-4 bg-gradient-to-r from-amber-600 to-orange-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-white/15 rounded-xl">
+                  <Edit3 className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm uppercase tracking-wide">
+                    Edit Fee Dokter
+                  </h3>
+                  <p className="text-[11px] text-amber-100">
+                    {editingFee.feeNumber} · Akses Khusus Owner / Super Admin
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingFee(null)}
+                className="text-white/80 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditFee} className="p-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto">
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-950 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold">
+                    {editingFee.feeType === 'MANUAL_ADDITIONAL'
+                      ? (editingFee.title || 'Fee Tambahan Dokter')
+                      : (editingFee.patientName || 'Pasien Khitan')}
+                  </div>
+                  <div className="text-[11px] text-amber-800">
+                    {editingFee.feeType === 'MANUAL_ADDITIONAL'
+                      ? 'Fee Tambahan Manual'
+                      : `No RM: ${editingFee.rmNumber || '-'} · ${editingFee.packageName || 'Tindakan Khitan'}`}
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 bg-amber-200/70 text-amber-950 rounded-md text-[10px] font-black uppercase whitespace-nowrap">
+                  {editingFee.status}
+                </span>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Dokter Operator Penerima Fee <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  value={editFeeForm.doctorId}
+                  onChange={(e) => setEditFeeForm({ ...editFeeForm, doctorId: Number(e.target.value) })}
+                  className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  {doctors.map(d => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Nominal Fee Dokter (Rp) <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-400">Rp</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1000"
+                      required
+                      value={editFeeForm.feeAmount}
+                      onChange={(e) => setEditFeeForm({ ...editFeeForm, feeAmount: Number(e.target.value) })}
+                      className="w-full pl-9 pr-3 py-2 bg-white border border-slate-300 rounded-xl font-black text-slate-900 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Tanggal Fee <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editFeeForm.feeDate}
+                    onChange={(e) => setEditFeeForm({ ...editFeeForm, feeDate: e.target.value })}
+                    className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              {editingFee.feeType === 'MANUAL_ADDITIONAL' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Judul / Jenis Fee Tambahan <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editFeeForm.title}
+                      onChange={(e) => setEditFeeForm({ ...editFeeForm, title: e.target.value })}
+                      className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Status Fee
+                    </label>
+                    <select
+                      value={editFeeForm.status}
+                      onChange={(e) => setEditFeeForm({ ...editFeeForm, status: e.target.value as 'PENDING' | 'APPROVED' })}
+                      className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    >
+                      <option value="APPROVED">APPROVED (Disetujui / Siap Cair)</option>
+                      <option value="PENDING">PENDING (Menunggu Approval)</option>
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Kategori Pasien
+                      </label>
+                      <select
+                        value={editFeeForm.serviceType}
+                        onChange={(e) => setEditFeeForm({ ...editFeeForm, serviceType: e.target.value as 'REGULER' | 'VIP' })}
+                        className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      >
+                        <option value="REGULER">Pasien Reguler</option>
+                        <option value="VIP">Pasien VIP</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Status Fee
+                      </label>
+                      <select
+                        value={editFeeForm.status}
+                        onChange={(e) => setEditFeeForm({ ...editFeeForm, status: e.target.value as 'PENDING' | 'APPROVED' })}
+                        className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      >
+                        <option value="APPROVED">APPROVED (Disetujui / Siap Cair)</option>
+                        <option value="PENDING">PENDING (Menunggu Approval)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Metode Khitan
+                      </label>
+                      <input
+                        type="text"
+                        list="doctor-fee-view-methods"
+                        value={editFeeForm.methodName}
+                        onChange={(e) => setEditFeeForm({ ...editFeeForm, methodName: e.target.value })}
+                        className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        placeholder="Nama metode tindakan..."
+                      />
+                      <datalist id="doctor-fee-view-methods">
+                        {circumcisionMethods.map(m => (
+                          <option key={m.id} value={m.name} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Kondisi Pasien
+                      </label>
+                      <select
+                        value={editFeeForm.patientCondition}
+                        onChange={(e) => setEditFeeForm({ ...editFeeForm, patientCondition: e.target.value })}
+                        className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      >
+                        <option value="STANDAR">STANDAR</option>
+                        <option value="GEMUK">GEMUK</option>
+                        <option value="ABK">ABK</option>
+                        <option value="DEWASA">DEWASA</option>
+                      </select>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Catatan / Keterangan Penyesuaian
+                </label>
+                <textarea
+                  rows={2}
+                  value={editFeeForm.notes}
+                  onChange={(e) => setEditFeeForm({ ...editFeeForm, notes: e.target.value })}
+                  className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  placeholder="Alasan penyesuaian atau catatan tambahan..."
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingFee(null)}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEditFee}
+                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl font-black shadow-xs cursor-pointer transition-all flex items-center gap-1.5"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{isSavingEditFee ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL: KONFIRMASI HAPUS FEE DOKTER (OWNER / SUPER ADMIN) ================= */}
+      {deletingFee && isOwnerOrSuperAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="p-4 bg-rose-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-white/15 rounded-xl">
+                  <Trash2 className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm uppercase tracking-wide">
+                    Konfirmasi Hapus Fee Dokter
+                  </h3>
+                  <p className="text-[11px] text-rose-100">
+                    {deletingFee.feeNumber} · Khusus Owner / Super Admin
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeletingFee(null)}
+                className="text-white/80 hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-950 space-y-1">
+                <div className="font-bold">
+                  Apakah Anda yakin ingin menghapus data fee dokter ini?
+                </div>
+                <div className="text-rose-800">
+                  {deletingFee.feeType === 'MANUAL_ADDITIONAL'
+                    ? (deletingFee.title || 'Fee Tambahan Dokter')
+                    : `Pasien: ${deletingFee.patientName || '-'} (${deletingFee.packageName || 'Tindakan Khitan'})`}
+                </div>
+                <div className="font-mono font-black text-sm text-rose-900 pt-1">
+                  {formatRupiah(deletingFee.feeAmount)} ({deletingFee.status})
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setDeletingFee(null)}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingFee}
+                  onClick={handleConfirmDeleteFee}
+                  className="px-5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl font-black shadow-xs cursor-pointer transition-all flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isDeletingFee ? 'Menghapus...' : 'Ya, Hapus Fee'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
