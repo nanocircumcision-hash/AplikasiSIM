@@ -36,21 +36,37 @@ const CERTIFICATE_GUIDE_IMAGE = '/assets/aistudio/Sertifikat_Baru_VIP_BKL_ff7b4e
 
 interface NameFitPreset {
   printPt: number;
-  screenCqw: number;
   lineHeight: number;
-  whiteSpace: 'nowrap' | 'normal';
+  testWhiteSpace: 'nowrap' | 'normal';
 }
 
-// Urutan prioritas otomatis: 1 baris besar (36pt -> 31pt -> 27pt), lalu otomatis 2 baris seimbang (25pt -> 21pt -> 18pt -> 15pt)
+// Konversi akurat 1pt (0.352778mm) ke px layar berdasarkan lebar kanvas A4 (297mm)
+const ptToScreenPx = (pt: number, canvasWidthPx: number): number =>
+  (pt * 0.352778 / 297) * canvasWidthPx;
+
+// Urutan prioritas otomatis: 1 baris besar (36pt -> 31pt -> 27pt), lalu otomatis 2 baris seimbang (24pt -> 20pt -> 17pt -> 14pt)
 const NAME_FIT_PRESETS: NameFitPreset[] = [
-  { printPt: 36, screenCqw: 4.28, lineHeight: 1.1, whiteSpace: 'nowrap' },
-  { printPt: 31, screenCqw: 3.68, lineHeight: 1.1, whiteSpace: 'nowrap' },
-  { printPt: 27, screenCqw: 3.21, lineHeight: 1.1, whiteSpace: 'nowrap' },
-  { printPt: 25, screenCqw: 2.97, lineHeight: 1.06, whiteSpace: 'normal' },
-  { printPt: 21, screenCqw: 2.49, lineHeight: 1.05, whiteSpace: 'normal' },
-  { printPt: 18, screenCqw: 2.14, lineHeight: 1.05, whiteSpace: 'normal' },
-  { printPt: 15, screenCqw: 1.78, lineHeight: 1.04, whiteSpace: 'normal' },
+  { printPt: 36, lineHeight: 1.1, testWhiteSpace: 'nowrap' },
+  { printPt: 31, lineHeight: 1.1, testWhiteSpace: 'nowrap' },
+  { printPt: 27, lineHeight: 1.1, testWhiteSpace: 'nowrap' },
+  { printPt: 24, lineHeight: 1.06, testWhiteSpace: 'normal' },
+  { printPt: 20, lineHeight: 1.05, testWhiteSpace: 'normal' },
+  { printPt: 17, lineHeight: 1.05, testWhiteSpace: 'normal' },
+  { printPt: 14, lineHeight: 1.04, testWhiteSpace: 'normal' },
 ];
+
+function estimateInitialPresetIdx(name: string): number {
+  const trimmed = name.trim();
+  if (!trimmed) return 0;
+  const upperCount = (trimmed.match(/[A-Z]/g) || []).length;
+  const weightedLen = trimmed.length + upperCount * 0.22;
+  if (weightedLen <= 21) return 0;
+  if (weightedLen <= 25) return 1;
+  if (weightedLen <= 29) return 2;
+  if (weightedLen <= 46) return 3;
+  if (weightedLen <= 62) return 4;
+  return 5;
+}
 
 function formatCertificateDateIndo(dateStr?: string): string {
   const fallback = new Date();
@@ -93,9 +109,9 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
   const [customDateText, setCustomDateText] = useState<string>(() => formatCertificateDateIndo(todayIso));
   // Default true: kertas fisik sudah berdesain, sehingga saat print hanya mencetak Nama & Tanggal
   const [preprintedPaperOnly, setPreprintedPaperOnly] = useState<boolean>(true);
-  // Tampilkan desain sertifikat sebagai panduan posisi di layar preview
   const [showDesignGuideInPreview, setShowDesignGuideInPreview] = useState<boolean>(true);
   const [showCalibration, setShowCalibration] = useState<boolean>(false);
+  const [canvasWidthPx, setCanvasWidthPx] = useState<number>(880);
   const [namePresetIdx, setNamePresetIdx] = useState<number>(0);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const nameRef = useRef<HTMLDivElement | null>(null);
@@ -142,7 +158,7 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
 
   const displayName = (customName || data?.patientName || '').trim();
 
-  // Hitung ukuran font & baris otomatis agar nama panjang tidak pernah terpotong
+  // Hitung ukuran font & baris otomatis dengan pengukuran piksel langsung agar nama panjang tidak pernah terpotong saat cetak
   useLayoutEffect(() => {
     if (!isOpen || !data) return;
     const canvasEl = canvasRef.current;
@@ -152,20 +168,26 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
     const measureBestPreset = () => {
       const canvasWidth = canvasEl.clientWidth;
       const canvasHeight = canvasEl.clientHeight || canvasWidth * (210 / 297);
-      if (!canvasWidth || !canvasHeight) return;
+      if (!canvasWidth || !canvasHeight || !nameEl.clientWidth) {
+        setNamePresetIdx(estimateInitialPresetIdx(displayName));
+        return;
+      }
+
+      setCanvasWidthPx(canvasWidth);
 
       // Ruang vertikal aman antara judul "SERTIFIKAT" dan garis nama (~11.6% tinggi sertifikat)
       const maxHeightPx = canvasHeight * 0.116;
+      const safeWidthPx = nameEl.clientWidth * 0.92;
       let chosenIdx = NAME_FIT_PRESETS.length - 1;
 
       for (let i = 0; i < NAME_FIT_PRESETS.length; i += 1) {
         const preset = NAME_FIT_PRESETS[i];
-        nameEl.style.setProperty('--cert-name-screen-size', `${preset.screenCqw}cqw`);
-        nameEl.style.setProperty('--cert-name-print-size', `${preset.printPt}pt`);
-        nameEl.style.setProperty('--cert-name-line-height', `${preset.lineHeight}`);
-        nameEl.style.setProperty('--cert-name-white-space', preset.whiteSpace);
+        const pxSize = ptToScreenPx(preset.printPt, canvasWidth);
+        nameEl.style.fontSize = `${pxSize}px`;
+        nameEl.style.lineHeight = `${preset.lineHeight}`;
+        nameEl.style.whiteSpace = preset.testWhiteSpace;
 
-        const fitsWidth = nameEl.scrollWidth <= nameEl.clientWidth + 2;
+        const fitsWidth = nameEl.scrollWidth <= safeWidthPx;
         const fitsHeight = nameEl.scrollHeight <= maxHeightPx;
 
         if (fitsWidth && fitsHeight) {
@@ -175,14 +197,18 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
       }
 
       const finalPreset = NAME_FIT_PRESETS[chosenIdx];
-      nameEl.style.setProperty('--cert-name-screen-size', `${finalPreset.screenCqw}cqw`);
+      const finalPx = ptToScreenPx(finalPreset.printPt, canvasWidth);
+      nameEl.style.fontSize = `${finalPx}px`;
+      nameEl.style.lineHeight = `${finalPreset.lineHeight}`;
+      // Selalu izinkan wrap normal pada tampilan akhir agar perbedaan metrik font printer tidak pernah memotong teks
+      nameEl.style.whiteSpace = 'normal';
       nameEl.style.setProperty('--cert-name-print-size', `${finalPreset.printPt}pt`);
       nameEl.style.setProperty('--cert-name-line-height', `${finalPreset.lineHeight}`);
-      nameEl.style.setProperty('--cert-name-white-space', finalPreset.whiteSpace);
       setNamePresetIdx(chosenIdx);
     };
 
     measureBestPreset();
+    const rafId = window.requestAnimationFrame(() => measureBestPreset());
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -195,6 +221,7 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
     }
 
     return () => {
+      window.cancelAnimationFrame(rafId);
       if (observer) observer.disconnect();
     };
   }, [displayName, isOpen, data]);
@@ -202,6 +229,8 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
   if (!isOpen || !data) return null;
 
   const activeNamePreset = NAME_FIT_PRESETS[namePresetIdx] || NAME_FIT_PRESETS[0];
+  const nameScreenFontPx = ptToScreenPx(activeNamePreset.printPt, canvasWidthPx);
+  const dateScreenFontPx = ptToScreenPx(20, canvasWidthPx);
 
   const handleDatePickerChange = (iso: string) => {
     setSelectedIsoDate(iso);
@@ -518,10 +547,11 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
                 className="nano-certificate-name"
                 style={
                   {
-                    '--cert-name-screen-size': `${activeNamePreset.screenCqw}cqw`,
+                    fontSize: `${nameScreenFontPx}px`,
+                    lineHeight: activeNamePreset.lineHeight,
+                    whiteSpace: 'normal',
                     '--cert-name-print-size': `${activeNamePreset.printPt}pt`,
                     '--cert-name-line-height': `${activeNamePreset.lineHeight}`,
-                    '--cert-name-white-space': activeNamePreset.whiteSpace,
                     marginTop: `${calibration.nameTopMm}mm`,
                     marginLeft: `${calibration.nameLeftMm}mm`,
                   } as React.CSSProperties
@@ -534,6 +564,7 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
               <div
                 className="nano-certificate-date"
                 style={{
+                  fontSize: `${dateScreenFontPx}px`,
                   marginTop: `${calibration.dateTopMm}mm`,
                   marginLeft: `${calibration.dateLeftMm}mm`,
                 }}

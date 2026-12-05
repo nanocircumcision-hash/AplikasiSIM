@@ -3,14 +3,13 @@ import { useClinic } from '../../context/ClinicContext';
 import { 
   Stethoscope, CheckCircle2, AlertTriangle, FileText, Award, ShieldCheck, 
   Calendar, Clock, User, Phone, CheckSquare, Square, ChevronRight, X,
-  CreditCard, ArrowRight, Save, Sparkles, Check, Syringe, UserCheck, Plus, ExternalLink,
+  CreditCard, ArrowRight, Save, Sparkles, Check, Syringe, UserCheck, Plus,
   Edit3, UserCog, HeartHandshake, MapPin, Tag, Users, CheckCircle, Play, RotateCcw, ShieldAlert, AlertCircle
 } from 'lucide-react';
 import { CircumcisionProcedure, ProcedureChecklist } from '../../types';
 import { TransactionItemManager } from '../products/TransactionItemManager';
-import { NanoMasterLogo, PrintDocumentIcon } from '../common/PrintIcons';
-import { printElementById, openElementInNewTab } from '../../utils/universalPrintHelper';
 import { hasMenuPermission } from '../../utils/permissionUtils';
+import { CertificatePrintModal } from '../bookings/CertificatePrintModal';
 
 interface CircumcisionProcedureViewProps {
   onNavigateToCashier?: (invoiceId?: number, autoOpenPayment?: boolean) => void;
@@ -1175,122 +1174,23 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
         </div>
       )}
 
-      {/* Modal Sertifikat Khitan Digital */}
-      {isCertificateModalOpen && selectedProc && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto print-modal-overlay">
-          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[94vh] shadow-2xl border-4 border-amber-400 flex flex-col overflow-hidden my-auto print-modal-card print:border-none print:shadow-none print:max-h-none">
-            <div className="flex justify-between items-center px-5 py-3 border-b border-amber-100 shrink-0 bg-white no-print">
-              <div className="inline-block px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-black uppercase tracking-widest border border-amber-300">
-                NANO CIRCUMCISION OFFICIAL CERTIFICATE
-              </div>
-              <button onClick={() => setIsCertificateModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div id="certificate-print-document" className="flex-1 overflow-y-auto p-6 sm:p-8 print:p-0 print:overflow-visible">
-              {/* Kop Sertifikat Resmi (Logo Asli di Samping Kop) */}
-              <div className="flex items-center gap-4 pb-4 mb-4 border-b-2 border-amber-300/80">
-                <div className="shrink-0 flex items-center justify-center">
-                  <NanoMasterLogo 
-                    src={settings.logoUrl} 
-                    height={52} 
-                    width={65} 
-                    className="max-h-[52px] max-w-[65px] object-contain print-kop-logo" 
-                  />
-                </div>
-                <div className="flex-1 text-left">
-                  <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight uppercase leading-tight">
-                    SERTIFIKAT KEBERANIAN KHITAN
-                  </h2>
-                  <p className="text-xs font-bold text-sky-900 tracking-wide uppercase mt-0.5">
-                    {settings.clinicName || 'NANO CIRCUMCISION CLINIC'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                    NOMOR: CERT-2026-{String(selectedProc.id).padStart(6, '0')}
-                  </p>
-                </div>
-                <div className="shrink-0 hidden sm:block text-right">
-                  <span className="text-[9px] font-black uppercase tracking-widest text-amber-900 border border-amber-300 rounded px-2 py-0.5 bg-amber-50">
-                    SERTIFIKAT RESMI
-                  </span>
-                </div>
-              </div>
-
-              <div className="text-center py-6 border-y-2 border-dashed border-amber-200 space-y-4">
-                <p className="text-sm font-medium text-slate-600 uppercase tracking-wider">
-                  DIBERIKAN DENGAN BANGGA KEPADA:
-                </p>
-                <h3 className="text-2xl sm:text-3xl font-black text-sky-900 tracking-tight uppercase">
-                  {selectedProc.patientName}
-                </h3>
-                <p className="text-xs font-mono font-bold text-slate-600">
-                  Nomor Rekam Medis: {selectedProc.rmNumber} • Usia: {selectedProc.patientAge} Tahun
-                </p>
-                <p className="text-xs text-slate-600 max-w-lg mx-auto leading-relaxed">
-                  Atas keberanian, ketabahan, dan kesuksesannya menjalani tindakan khitan modern dengan metode{' '}
-                  <span className="font-bold text-slate-900">{selectedProc.packageName}</span> di Nano Circumcision Clinic.
-                </p>
-              </div>
-
-              <div className="mt-6 flex justify-between items-end text-center">
-                <div>
-                  <div className="text-xs font-bold text-slate-500">Tanggal Tindakan</div>
-                  <div className="font-bold text-slate-900 text-xs mt-0.5">{selectedProc.procedureDate}</div>
-                </div>
-
-                <div className="text-center">
-                  <div className="w-32 border-b border-slate-900 pb-1 mx-auto font-black text-xs text-slate-900">
-                    {selectedProc.doctorName}
-                  </div>
-                  <div className="text-[10px] font-bold text-slate-500 uppercase mt-0.5">
-                    Dokter Operator Khitan
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex justify-end items-center gap-2 px-5 py-3 border-t border-slate-100 bg-slate-50 shrink-0 no-print">
-              <button
-                type="button"
-                onClick={() => {
-                  openElementInNewTab('certificate-print-document', {
-                    title: `Sertifikat Khitan - ${selectedProc.patientName}`,
-                    paperSize: 'A4',
-                    clinicName: settings?.clinicName || 'Nano Circumcision Clinic'
-                  });
-                }}
-                className="px-3.5 py-2 bg-white hover:bg-slate-100 text-sky-700 border border-slate-300 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-colors"
-                title="Buka pratinjau di tab baru untuk cetak mandiri atau simpan PDF"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Tab Baru / PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  printElementById('certificate-print-document', {
-                    title: `Sertifikat Khitan - ${selectedProc.patientName}`,
-                    paperSize: 'A4',
-                    clinicName: settings?.clinicName || 'Nano Circumcision Clinic'
-                  });
-                }}
-                className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-xs"
-              >
-                <PrintDocumentIcon size={16} />
-                Cetak Sertifikat
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsCertificateModalOpen(false)}
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black uppercase tracking-wider cursor-pointer"
-              >
-                Tutup
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Modal Cetak Sertifikat Khitan */}
+      <CertificatePrintModal
+        isOpen={Boolean(isCertificateModalOpen && selectedProc)}
+        onClose={() => setIsCertificateModalOpen(false)}
+        data={
+          selectedProc
+            ? {
+                patientName: selectedProc.patientName,
+                rmNumber: selectedProc.rmNumber,
+                bookingNumber: selectedProc.procedureNumber,
+                bookingDate: selectedProc.procedureDate,
+                packageName: selectedProc.packageName,
+                doctorName: selectedProc.doctorName,
+              }
+            : null
+        }
+      />
 
       {/* Confirmation Modal: Selesaikan Tindakan & Masuk Kasir */}
       {isConfirmModalOpen && selectedProc && (

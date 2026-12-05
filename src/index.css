@@ -453,7 +453,7 @@
   #nano-certificate-print-area .nano-certificate-name {
     font-size: var(--cert-name-print-size, 36pt) !important;
     line-height: var(--cert-name-line-height, 1.1) !important;
-    white-space: var(--cert-name-white-space, normal) !important;
+    white-space: normal !important;
   }
 
   #nano-certificate-print-area .nano-certificate-date {
@@ -479,7 +479,6 @@
   position: relative;
   width: 100%;
   aspect-ratio: 297 / 210; /* Rasio kertas A4 Landscape */
-  container-type: inline-size;
   overflow: hidden;
   background-color: #ffffff;
 }
@@ -499,14 +498,16 @@
   top: 45.6%;
   left: 72.5%;
   transform: translate(-50%, -100%);
-  width: 47.5%;
+  width: 46%;
+  box-sizing: border-box;
+  padding: 0 4px;
   text-align: center;
   font-family: 'Cooper Black', 'Cooper Std Black', 'Rockwell Extra Bold', 'Times New Roman', serif;
   font-weight: 900;
   color: #000000;
-  font-size: var(--cert-name-screen-size, 4.28cqw); /* Otomatis mengecil / 2 baris jika nama panjang */
+  font-size: 36px;
   line-height: var(--cert-name-line-height, 1.1);
-  white-space: var(--cert-name-white-space, normal);
+  white-space: normal;
   text-wrap: balance;
   overflow-wrap: break-word;
   word-break: keep-all;
@@ -524,7 +525,7 @@
   font-family: 'Times New Roman', Cambria, Georgia, serif;
   font-weight: 500;
   color: #4472c4;
-  font-size: 2.38cqw; /* Proporsi presisi 20pt pada kertas A4 Landscape (297mm) */
+  font-size: 20px;
   line-height: 1.3;
   z-index: 10;
 }
