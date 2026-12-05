@@ -44,15 +44,15 @@ interface NameFitPreset {
 const ptToScreenPx = (pt: number, canvasWidthPx: number): number =>
   (pt * 0.352778 / 297) * canvasWidthPx;
 
-// Urutan prioritas otomatis: 1 baris besar (36pt -> 31pt -> 27pt), lalu otomatis 2 baris seimbang (24pt -> 20pt -> 17pt -> 14pt)
+// Urutan prioritas otomatis: 1 baris besar (36pt -> 32pt -> 28pt), lalu otomatis 2 baris besar seimbang (28pt -> 24pt -> 20pt -> 17pt)
 const NAME_FIT_PRESETS: NameFitPreset[] = [
-  { printPt: 36, lineHeight: 1.1, testWhiteSpace: 'nowrap' },
-  { printPt: 31, lineHeight: 1.1, testWhiteSpace: 'nowrap' },
-  { printPt: 27, lineHeight: 1.1, testWhiteSpace: 'nowrap' },
-  { printPt: 24, lineHeight: 1.06, testWhiteSpace: 'normal' },
+  { printPt: 36, lineHeight: 1.08, testWhiteSpace: 'nowrap' },
+  { printPt: 32, lineHeight: 1.08, testWhiteSpace: 'nowrap' },
+  { printPt: 28, lineHeight: 1.08, testWhiteSpace: 'nowrap' },
+  { printPt: 28, lineHeight: 1.05, testWhiteSpace: 'normal' },
+  { printPt: 24, lineHeight: 1.05, testWhiteSpace: 'normal' },
   { printPt: 20, lineHeight: 1.05, testWhiteSpace: 'normal' },
-  { printPt: 17, lineHeight: 1.05, testWhiteSpace: 'normal' },
-  { printPt: 14, lineHeight: 1.04, testWhiteSpace: 'normal' },
+  { printPt: 17, lineHeight: 1.04, testWhiteSpace: 'normal' },
 ];
 
 function estimateInitialPresetIdx(name: string): number {
@@ -61,10 +61,10 @@ function estimateInitialPresetIdx(name: string): number {
   const upperCount = (trimmed.match(/[A-Z]/g) || []).length;
   const weightedLen = trimmed.length + upperCount * 0.22;
   if (weightedLen <= 21) return 0;
-  if (weightedLen <= 25) return 1;
-  if (weightedLen <= 29) return 2;
-  if (weightedLen <= 46) return 3;
-  if (weightedLen <= 62) return 4;
+  if (weightedLen <= 24) return 1;
+  if (weightedLen <= 28) return 2;
+  if (weightedLen <= 40) return 3;
+  if (weightedLen <= 52) return 4;
   return 5;
 }
 
@@ -115,6 +115,7 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
   const [namePresetIdx, setNamePresetIdx] = useState<number>(0);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const nameRef = useRef<HTMLDivElement | null>(null);
+  const nameSpanRef = useRef<HTMLSpanElement | null>(null);
   const [calibration, setCalibration] = useState<PrintOffsetCalibration>(() => {
     try {
       const saved = localStorage.getItem(CALIBRATION_STORAGE_KEY);
@@ -163,7 +164,8 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
     if (!isOpen || !data) return;
     const canvasEl = canvasRef.current;
     const nameEl = nameRef.current;
-    if (!canvasEl || !nameEl) return;
+    const spanEl = nameSpanRef.current;
+    if (!canvasEl || !nameEl || !spanEl) return;
 
     const measureBestPreset = () => {
       const canvasWidth = canvasEl.clientWidth;
@@ -175,9 +177,10 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
 
       setCanvasWidthPx(canvasWidth);
 
-      // Ruang vertikal aman antara judul "SERTIFIKAT" dan garis nama (~11.6% tinggi sertifikat)
-      const maxHeightPx = canvasHeight * 0.116;
-      const safeWidthPx = nameEl.clientWidth * 0.92;
+      // Ruang vertikal aman antara judul "SERTIFIKAT" dan garis nama (~12.8% tinggi sertifikat)
+      const maxHeightPx = canvasHeight * 0.128;
+      const boxWidthPx = nameEl.clientWidth;
+      const safeSingleLineWidthPx = boxWidthPx * 0.94;
       let chosenIdx = NAME_FIT_PRESETS.length - 1;
 
       for (let i = 0; i < NAME_FIT_PRESETS.length; i += 1) {
@@ -187,12 +190,21 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
         nameEl.style.lineHeight = `${preset.lineHeight}`;
         nameEl.style.whiteSpace = preset.testWhiteSpace;
 
-        const fitsWidth = nameEl.scrollWidth <= safeWidthPx;
-        const fitsHeight = nameEl.scrollHeight <= maxHeightPx;
-
-        if (fitsWidth && fitsHeight) {
-          chosenIdx = i;
-          break;
+        if (preset.testWhiteSpace === 'nowrap') {
+          const textWidthPx = spanEl.getBoundingClientRect().width;
+          const fitsWidth = textWidthPx <= safeSingleLineWidthPx;
+          const fitsHeight = nameEl.scrollHeight <= maxHeightPx;
+          if (fitsWidth && fitsHeight) {
+            chosenIdx = i;
+            break;
+          }
+        } else {
+          const fitsWidth = nameEl.scrollWidth <= boxWidthPx + 2;
+          const fitsHeight = nameEl.scrollHeight <= maxHeightPx;
+          if (fitsWidth && fitsHeight) {
+            chosenIdx = i;
+            break;
+          }
         }
       }
 
@@ -557,7 +569,7 @@ export const CertificatePrintModal: React.FC<CertificatePrintModalProps> = ({
                   } as React.CSSProperties
                 }
               >
-                {displayName}
+                <span ref={nameSpanRef}>{displayName}</span>
               </div>
 
               {/* Teks Dinamis 2: Tanggal (Serif, Biru #4472C4, 20pt saat print) */}
