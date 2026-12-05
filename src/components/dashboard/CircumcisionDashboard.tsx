@@ -4,9 +4,10 @@ import {
   Users, CheckCircle2, Calendar, Stethoscope, Clock, 
   ArrowRight, UserCheck, AlertTriangle, Package, Boxes, 
   ChevronLeft, ChevronRight, Search, Filter, Sparkles,
-  ExternalLink, Plus, ShieldCheck, Activity, Eye
+  ExternalLink, Plus, ShieldCheck, Activity, Eye, Award
 } from 'lucide-react';
 import { CircumcisionBooking } from '../../types';
+import { CertificatePrintModal, CertificatePrintData } from '../bookings/CertificatePrintModal';
 
 interface Props {
   onNavigate: (view: string) => void;
@@ -32,6 +33,7 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
   // Search filter inside schedule table
   const [scheduleSearch, setScheduleSearch] = useState<string>('');
   const [scheduleStatusFilter, setScheduleStatusFilter] = useState<string>('ALL');
+  const [certificateData, setCertificateData] = useState<CertificatePrintData | null>(null);
 
   // Stock monitor category filter and search
   const [stockCategoryFilter, setStockCategoryFilter] = useState<string>('ALL');
@@ -513,34 +515,55 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
                       </td>
 
                       <td className="py-3 px-3.5 text-right whitespace-nowrap">
-                        {bk.status === 'BOOKED' || bk.status === 'CONFIRMED' || bk.status === 'DP_PAID' ? (
+                        <div className="inline-flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => checkInBooking(bk.id)}
-                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-2xs inline-flex items-center gap-1 cursor-pointer transition-colors"
+                            onClick={() =>
+                              setCertificateData({
+                                patientName: bk.patientName,
+                                rmNumber: bk.rmNumber,
+                                bookingNumber: bk.bookingNumber,
+                                bookingDate: bk.bookingDate,
+                                packageName: bk.packageName || bk.methodType,
+                                doctorName: bk.doctorName,
+                              })
+                            }
+                            className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                            title="Cetak Sertifikat Khitan (A4 Landscape)"
                           >
-                            <UserCheck className="w-3.5 h-3.5" />
-                            <span>Check-In</span>
+                            <Award className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Cetak Sertifikat</span>
                           </button>
-                        ) : isArrived ? (
-                          <button
-                            type="button"
-                            onClick={() => onNavigate('procedures')}
-                            className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-bold shadow-2xs inline-flex items-center gap-1 cursor-pointer transition-colors"
-                          >
-                            <Stethoscope className="w-3.5 h-3.5" />
-                            <span>Tindakan</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onNavigate('procedures')}
-                            className="px-2.5 py-1 text-slate-600 hover:text-sky-700 hover:bg-sky-50 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Detail</span>
-                          </button>
-                        )}
+
+                          {bk.status === 'BOOKED' || bk.status === 'CONFIRMED' || bk.status === 'DP_PAID' ? (
+                            <button
+                              type="button"
+                              onClick={() => checkInBooking(bk.id)}
+                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-2xs inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Check-In</span>
+                            </button>
+                          ) : isArrived ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('procedures')}
+                              className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-bold shadow-2xs inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <Stethoscope className="w-3.5 h-3.5" />
+                              <span>Tindakan</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('procedures')}
+                              className="px-2.5 py-1 text-slate-600 hover:text-sky-700 hover:bg-sky-50 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Detail</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -871,6 +894,12 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
           </div>
         )}
       </div>
+
+      <CertificatePrintModal
+        isOpen={Boolean(certificateData)}
+        onClose={() => setCertificateData(null)}
+        data={certificateData}
+      />
     </div>
   );
 };

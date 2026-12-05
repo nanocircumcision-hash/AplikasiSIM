@@ -384,10 +384,147 @@
     print-color-adjust: exact !important;
     background-color: #ffffff !important;
   }
+
+  /* ============================================================================
+     PRINT SERTIFIKAT KLINIK NANO (A4 Landscape, Tanpa Margin, Hanya Sertifikat)
+     ============================================================================ */
+  @page nano-certificate-landscape {
+    size: A4 landscape;
+    margin: 0;
+  }
+
+  /* Sembunyikan seluruh elemen UI (sidebar, navbar, tabel, footer, tombol modal) saat print sertifikat */
+  body.is-printing-nano-certificate > *:not(.nano-certificate-modal-overlay),
+  body:has(#nano-certificate-print-area) > *:not(.nano-certificate-modal-overlay) {
+    display: none !important;
+  }
+
+  .nano-certificate-modal-overlay {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    display: block !important;
+    overflow: visible !important;
+  }
+
+  .nano-certificate-modal-card {
+    position: static !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    display: block !important;
+    overflow: visible !important;
+  }
+
+  #nano-certificate-print-area.nano-certificate-canvas {
+    page: nano-certificate-landscape;
+    position: relative !important;
+    width: 297mm !important;
+    height: 209.5mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    aspect-ratio: auto !important;
+    overflow: hidden !important;
+    background: transparent !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Mode Kertas Sudah Berdesain: saat print, sembunyikan gambar background agar hanya Nama & Tanggal yang tercetak */
+  #nano-certificate-print-area.nano-certificate-print-text-only .nano-certificate-bg {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  #nano-certificate-print-area .nano-certificate-name {
+    font-size: var(--cert-name-print-size, 36pt) !important;
+    line-height: var(--cert-name-line-height, 1.1) !important;
+    white-space: var(--cert-name-white-space, normal) !important;
+  }
+
+  #nano-certificate-print-area .nano-certificate-date {
+    font-size: 20pt !important;
+  }
 }
 
 .print-kop-logo {
   max-height: 54px;
   max-width: 68px;
   object-fit: contain;
+}
+
+/* ============================================================================
+   SERTIFIKAT KHITAN KLINIK NANO (Kertas Berdesain A4 Landscape)
+   Panduan Menggeser & Mengatur Posisi Teks Nama dan Tanggal Secara Manual:
+   1. `top`  : Atur jarak dari atas kertas (misal 45.6% -> naikkan ke 44% atau turunkan ke 47%)
+   2. `left` : Atur jarak dari kiri kertas (72.5% = tepat di tengah garis nama sisi kanan)
+   3. `transform: translate(-50%, -100%)` pada Nama menempelkan bagian bawah teks tepat di atas garis,
+      sehingga jika nama otomatis menjadi 2 baris akan tumbuh ke atas dan tidak menabrak garis.
+   ============================================================================ */
+.nano-certificate-canvas {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 297 / 210; /* Rasio kertas A4 Landscape */
+  container-type: inline-size;
+  overflow: hidden;
+  background-color: #ffffff;
+}
+
+.nano-certificate-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nano-certificate-name {
+  position: absolute;
+  /* Posisi Nama Anak: bawah teks tepat di atas garis hitam sisi kanan desain sertifikat */
+  top: 45.6%;
+  left: 72.5%;
+  transform: translate(-50%, -100%);
+  width: 47.5%;
+  text-align: center;
+  font-family: 'Cooper Black', 'Cooper Std Black', 'Rockwell Extra Bold', 'Times New Roman', serif;
+  font-weight: 900;
+  color: #000000;
+  font-size: var(--cert-name-screen-size, 4.28cqw); /* Otomatis mengecil / 2 baris jika nama panjang */
+  line-height: var(--cert-name-line-height, 1.1);
+  white-space: var(--cert-name-white-space, normal);
+  text-wrap: balance;
+  overflow-wrap: break-word;
+  word-break: keep-all;
+  z-index: 10;
+}
+
+.nano-certificate-date {
+  position: absolute;
+  /* Posisi Tanggal: berada di area putih kosong bawah-kanan (seperti format MS Word) */
+  top: 67.5%;
+  left: 72.5%;
+  transform: translate(-50%, -50%);
+  width: 44%;
+  text-align: center;
+  font-family: 'Times New Roman', Cambria, Georgia, serif;
+  font-weight: 500;
+  color: #4472c4;
+  font-size: 2.38cqw; /* Proporsi presisi 20pt pada kertas A4 Landscape (297mm) */
+  line-height: 1.3;
+  z-index: 10;
 }

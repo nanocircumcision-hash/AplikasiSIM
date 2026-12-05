@@ -10,6 +10,7 @@ import { CircumcisionBooking } from '../../types';
 import { getPatientAgeDisplay } from '../../utils/ageHelper';
 import { InformedConsentModal } from './InformedConsentModal';
 import { PrintDocumentIcon } from '../common/PrintIcons';
+import { CertificatePrintModal, CertificatePrintData } from './CertificatePrintModal';
 
 export const CircumcisionBookingView: React.FC = () => {
   const { 
@@ -102,6 +103,9 @@ export const CircumcisionBookingView: React.FC = () => {
 
   // Informed Consent Modal State
   const [consentBooking, setConsentBooking] = useState<CircumcisionBooking | null>(null);
+
+  // Certificate Print Modal State
+  const [certificateData, setCertificateData] = useState<CertificatePrintData | null>(null);
 
   // Edit Modal State
   const [editingBooking, setEditingBooking] = useState<CircumcisionBooking | null>(null);
@@ -978,11 +982,30 @@ export const CircumcisionBookingView: React.FC = () => {
                                 </span>
                               </div>
 
-                              <div className="flex items-center gap-2 self-end sm:self-auto">
+                              <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCertificateData({
+                                      patientName: bk.patientName,
+                                      rmNumber: bk.rmNumber,
+                                      bookingNumber: bk.bookingNumber,
+                                      bookingDate: bk.bookingDate,
+                                      packageName: bk.methodType || bk.packageName,
+                                      doctorName: bk.doctorName,
+                                    })
+                                  }
+                                  className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 border border-amber-200 shadow-2xs whitespace-nowrap shrink-0"
+                                  title="Cetak Sertifikat Khitan (A4 Landscape)"
+                                >
+                                  <Award className="w-3.5 h-3.5 text-amber-600" />
+                                  <span>Cetak Sertifikat</span>
+                                </button>
+
                                 <button
                                   type="button"
                                   onClick={() => setConsentBooking(bk)}
-                                  className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 border border-slate-200 shadow-2xs"
+                                  className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 border border-slate-200 shadow-2xs whitespace-nowrap shrink-0"
                                   title="Cetak Surat Persetujuan Tindakan Khitan (Informed Consent - 1 Lembar A4)"
                                 >
                                   <PrintDocumentIcon size={14} />
@@ -1257,8 +1280,26 @@ export const CircumcisionBookingView: React.FC = () => {
                           <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
+                              onClick={() =>
+                                setCertificateData({
+                                  patientName: bk.patientName,
+                                  rmNumber: bk.rmNumber,
+                                  bookingNumber: bk.bookingNumber,
+                                  bookingDate: bk.bookingDate,
+                                  packageName: bk.methodType || bk.packageName,
+                                  doctorName: bk.doctorName,
+                                })
+                              }
+                              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1 border border-amber-200 whitespace-nowrap shrink-0"
+                              title="Cetak Sertifikat Khitan (A4 Landscape)"
+                            >
+                              <Award className="w-3.5 h-3.5 text-amber-600" />
+                              <span>Cetak Sertifikat</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setConsentBooking(bk)}
-                              className="px-2.5 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1 border border-sky-200"
+                              className="px-2.5 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1 border border-sky-200 whitespace-nowrap shrink-0"
                               title="Cetak Surat Persetujuan Tindakan Khitan (Informed Consent - 1 Lembar A4)"
                             >
                               <PrintDocumentIcon size={14} />
@@ -1876,6 +1917,13 @@ export const CircumcisionBookingView: React.FC = () => {
           onUpdatePatient={updatePatient}
         />
       )}
+
+      {/* Modal Preview & Cetak Sertifikat Khitan (A4 Landscape) */}
+      <CertificatePrintModal
+        isOpen={Boolean(certificateData)}
+        onClose={() => setCertificateData(null)}
+        data={certificateData}
+      />
     </div>
   );
 };

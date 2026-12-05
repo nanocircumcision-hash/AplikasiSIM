@@ -4,12 +4,13 @@ import {
   Users, Search, Plus, Filter, Phone, MapPin, Heart, ShieldAlert,
   Baby, Calendar, UserPlus, CheckCircle, ChevronRight, Sparkles, X,
   Archive, RotateCcw, Trash2, Eye, ClipboardPaste, FileText, Wand2,
-  Clock, Stethoscope, UserCheck, CheckCircle2, Edit3, Save, AlertCircle, DollarSign, Printer, Lock
+  Clock, Stethoscope, UserCheck, CheckCircle2, Edit3, Save, AlertCircle, DollarSign, Printer, Lock, Award
 } from 'lucide-react';
 import { CircumcisionPatient } from '../../types';
 import { calculateAge, getPatientAgeDisplay } from '../../utils/ageHelper';
 import { parsePatientRegistrationText } from '../../utils/patientTextParser';
 import { DpReceiptPrintModal, DpReceiptData } from '../cashier/DpReceiptPrintModal';
+import { CertificatePrintModal, CertificatePrintData } from '../bookings/CertificatePrintModal';
 
 const EXAMPLE_WA_TEXT = `*Silakan diisi form pendaftaran di bawah ini Ayah Bunda :SUNAT NANO*
 
@@ -58,6 +59,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
   const [showArchived, setShowArchived] = useState(false);
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
   const [dpReceiptPreview, setDpReceiptPreview] = useState<DpReceiptData | null>(null);
+  const [certificatePreview, setCertificatePreview] = useState<CertificatePrintData | null>(null);
 
   useEffect(() => {
     if (initialOpenRegisterModal) {
@@ -814,11 +816,34 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             onClick={() => setSelectedPatientDetail(p)}
-                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer"
+                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0"
                             title="Lihat Detail Pasien"
                           >
                             Lihat
                           </button>
+                          {!isDeleted && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const matchedBooking =
+                                  bookings.find((b) => b.patientId === p.id && b.status !== 'CANCELLED') ||
+                                  bookings.find((b) => b.patientId === p.id);
+                                setCertificatePreview({
+                                  patientName: p.fullName,
+                                  rmNumber: p.rmNumber,
+                                  bookingNumber: matchedBooking?.bookingNumber,
+                                  bookingDate: matchedBooking?.bookingDate,
+                                  packageName: matchedBooking?.methodType || matchedBooking?.packageName,
+                                  doctorName: matchedBooking?.doctorName,
+                                });
+                              }}
+                              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              title="Cetak Sertifikat Khitan (A4 Landscape)"
+                            >
+                              <Award className="w-3.5 h-3.5 text-amber-600" />
+                              <span>Cetak Sertifikat</span>
+                            </button>
+                          )}
                           {!isDeleted && (
                             <button
                               onClick={() => handleOpenEditModal(p)}
@@ -2854,6 +2879,12 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
         isOpen={Boolean(dpReceiptPreview)}
         onClose={() => setDpReceiptPreview(null)}
         data={dpReceiptPreview}
+      />
+
+      <CertificatePrintModal
+        isOpen={Boolean(certificatePreview)}
+        onClose={() => setCertificatePreview(null)}
+        data={certificatePreview}
       />
     </div>
   );
