@@ -1162,7 +1162,9 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
     { name: 'method_type', def: 'text' },
     { name: 'anesthesia_type', def: 'text' },
     { name: 'notes', def: 'text' },
-    { name: 'branch_code', def: "text DEFAULT 'PUSAT'" }
+    { name: 'branch_code', def: "text DEFAULT 'PUSAT'" },
+    { name: 'revenue_recognized_at', def: 'timestamp' },
+    { name: 'revenue_period_month', def: 'text' }
   ];
   for (const col of bookingColumns) {
     try {
@@ -1192,7 +1194,7 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
     }
   }
 
-  // 11. Ensure invoices columns exist
+  // 11. Ensure invoices & payments & expense_transactions columns exist
   const invoiceColumns = [
     { name: 'doctor_id', def: 'integer' },
     { name: 'cashier_staff_id', def: 'integer' },
@@ -1208,6 +1210,27 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
     } catch (err: any) {
       logs.push(`! Kolom invoices."${col.name}": ${err.message}`);
     }
+  }
+
+  const paymentColumns = [
+    { name: 'recognition_status', def: "text NOT NULL DEFAULT 'DEFERRED'" },
+    { name: 'recognized_period_month', def: 'text' },
+    { name: 'procedure_id', def: 'integer' }
+  ];
+  for (const col of paymentColumns) {
+    try {
+      await pool.query(`ALTER TABLE IF EXISTS "payments" ADD COLUMN IF NOT EXISTS "${col.name}" ${col.def}`);
+      logs.push(`✓ Kolom payments."${col.name}" siap`);
+    } catch (err: any) {
+      logs.push(`! Kolom payments."${col.name}": ${err.message}`);
+    }
+  }
+
+  try {
+    await pool.query(`ALTER TABLE IF EXISTS "expense_transactions" ADD COLUMN IF NOT EXISTS "accounting_period" text`);
+    logs.push('✓ Kolom expense_transactions."accounting_period" siap');
+  } catch (err: any) {
+    logs.push(`! Kolom expense_transactions."accounting_period": ${err.message}`);
   }
 
   // 12. Ensure patients columns exist
@@ -1241,7 +1264,9 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
     { name: 'invoice_id', def: 'integer' },
     { name: 'is_stock_deducted', def: 'boolean DEFAULT false' },
     { name: 'deducted_at', def: 'timestamp' },
-    { name: 'item_type', def: "text DEFAULT 'ADDON'" }
+    { name: 'item_type', def: "text DEFAULT 'ADDON'" },
+    { name: 'branch_code', def: "text DEFAULT 'PUSAT'" },
+    { name: 'transaction_date', def: 'text' }
   ];
   for (const col of txnItemColumns) {
     try {
@@ -1251,6 +1276,13 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
       logs.push(`! Kolom transaction_items."${col.name}": ${err.message}`);
     }
   }
+
+  // 14. Ensure performance indexes for revenue recognition & accounting periods
+  try {
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_payments_recognition ON payments(recognition_status, recognized_period_month)`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_expenses_period ON expense_transactions(accounting_period)`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_txn_items_branch_date ON transaction_items(branch_code, transaction_date)`);
+  } catch {}
 
   return logs;
 }
@@ -1346,13 +1378,136 @@ async function ensureDatabaseSchema() {
     console.warn('Notice during ensureSampleTransactionsIfEmpty:', err?.message || err);
   }
 
-  // 3. Auto-heal missing payments, synchronize branch codes, and synchronize doctor fees with reports
+  // 3. Auto-heal missing payments, synchronize branch codes, sync financial recognition & doctor fees
   try {
     await autoHealMissingPayments();
     await syncBranchCodesAcrossTables();
+    await syncFinancialRecognitionAndPeriods();
     await syncDoctorFeesWithReports();
   } catch (err: any) {
     console.warn('Notice during auto-healing:', err?.message || err);
+  }
+}
+
+// Sinkronisasi pengakuan omzet (DP ditahan sampai tindakan COMPLETED), periode pengeluaran, & branch/tanggal item transaksi
+async function syncFinancialRecognitionAndPeriods() {
+  try {
+    // 1. Backfill accounting_period on expense_transactions
+    await db.execute(sql`
+      UPDATE expense_transactions
+      SET accounting_period = SUBSTRING(expense_date, 1, 7)
+      WHERE (accounting_period IS NULL OR accounting_period = '')
+        AND expense_date IS NOT NULL
+        AND LENGTH(expense_date) >= 7
+    `);
+
+    // 2. Backfill branch_code & transaction_date on transaction_items from bookings / procedures
+    await db.execute(sql`
+      UPDATE transaction_items
+      SET
+        branch_code = COALESCE(NULLIF(bookings.branch_code, ''), 'PUSAT'),
+        transaction_date = COALESCE(
+          NULLIF(transaction_items.transaction_date, ''),
+          circumcision_procedures.procedure_date,
+          CASE WHEN transaction_items.deducted_at IS NOT NULL THEN TO_CHAR(transaction_items.deducted_at, 'YYYY-MM-DD') ELSE NULL END,
+          bookings.booking_date
+        )
+      FROM bookings
+      LEFT JOIN circumcision_procedures ON circumcision_procedures.booking_id = bookings.id
+      WHERE transaction_items.booking_id = bookings.id
+        AND (
+          transaction_items.branch_code IS NULL OR transaction_items.branch_code = ''
+          OR transaction_items.transaction_date IS NULL OR transaction_items.transaction_date = ''
+        )
+    `);
+
+    // 3. Enforce INCLUDED items cost_price_snapshot = 0 (HPP Paket Include = Rp 0)
+    await db.execute(sql`
+      UPDATE transaction_items
+      SET cost_price_snapshot = 0
+      WHERE item_type = 'INCLUDED' AND cost_price_snapshot != 0
+    `);
+
+    // 4. Synchronize bookings.revenue_period_month & payments.recognition_status based on completed procedures
+    const allBookings = await db.select().from(bookings);
+    const allProcs = await db.select().from(circumcisionProcedures);
+    const allInvoices = await db.select().from(invoices);
+    const allPayments = await db.select().from(payments);
+
+    const procByBooking = new Map<number, typeof allProcs[number]>();
+    for (const pr of allProcs) {
+      const existing = procByBooking.get(pr.bookingId);
+      if (!existing || (pr.status === 'COMPLETED' && existing.status !== 'COMPLETED')) {
+        procByBooking.set(pr.bookingId, pr);
+      }
+    }
+    const bookingMap = new Map(allBookings.map(b => [b.id, b]));
+    const invoiceMap = new Map(allInvoices.map(i => [i.id, i]));
+
+    for (const bk of allBookings) {
+      const proc = procByBooking.get(bk.id);
+      const isCompleted = proc?.status === 'COMPLETED' || bk.status === 'COMPLETED';
+      if (isCompleted) {
+        const recDate = proc?.procedureDate || bk.bookingDate || new Date().toISOString().split('T')[0];
+        const recPeriod = recDate.slice(0, 7);
+        if (!bk.revenuePeriodMonth || bk.revenuePeriodMonth !== recPeriod || !bk.revenueRecognizedAt) {
+          await db.update(bookings)
+            .set({
+              revenuePeriodMonth: recPeriod,
+              revenueRecognizedAt: proc?.completedAt || bk.revenueRecognizedAt || new Date(),
+            })
+            .where(eq(bookings.id, bk.id));
+        }
+      }
+    }
+
+    for (const pm of allPayments) {
+      const inv = invoiceMap.get(pm.invoiceId);
+      const bk = inv ? bookingMap.get(inv.bookingId) : undefined;
+      const proc = bk ? procByBooking.get(bk.id) : undefined;
+
+      if (!inv || inv.status === 'CANCELLED' || inv.status === 'REFUNDED' || bk?.status === 'CANCELLED' || bk?.status === 'NO_SHOW') {
+        if (pm.recognitionStatus !== 'REFUNDED') {
+          await db.update(payments)
+            .set({ recognitionStatus: 'REFUNDED', recognizedPeriodMonth: null })
+            .where(eq(payments.id, pm.id));
+        }
+        continue;
+      }
+
+      const isCompleted = proc?.status === 'COMPLETED' || bk?.status === 'COMPLETED';
+      if (isCompleted) {
+        const procDate = proc?.procedureDate || bk?.bookingDate || pm.paymentDate;
+        const procPeriod = (procDate || pm.paymentDate || '').slice(0, 7);
+        const payPeriod = (pm.paymentDate || '').slice(0, 7);
+        const recPeriod = payPeriod && procPeriod && payPeriod > procPeriod ? payPeriod : procPeriod;
+        if (
+          pm.recognitionStatus !== 'RECOGNIZED' ||
+          pm.recognizedPeriodMonth !== recPeriod ||
+          (proc && pm.procedureId !== proc.id)
+        ) {
+          await db.update(payments)
+            .set({
+              recognitionStatus: 'RECOGNIZED',
+              recognizedPeriodMonth: recPeriod,
+              procedureId: proc?.id || pm.procedureId || null,
+            })
+            .where(eq(payments.id, pm.id));
+        }
+      } else {
+        if (pm.recognitionStatus !== 'DEFERRED' || pm.recognizedPeriodMonth !== null) {
+          await db.update(payments)
+            .set({
+              recognitionStatus: 'DEFERRED',
+              recognizedPeriodMonth: null,
+              procedureId: null,
+            })
+            .where(eq(payments.id, pm.id));
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('Notice during syncFinancialRecognitionAndPeriods:', err?.message || err);
   }
 }
 
@@ -1360,8 +1515,13 @@ async function ensureDatabaseSchema() {
 async function autoHealMissingPayments() {
   try {
     const paidInvoices = await db.select().from(invoices).where(sql`paid_amount > 0`);
+    const allProcs = await db.select().from(circumcisionProcedures);
+    const allBookings = await db.select().from(bookings);
+    const procByBooking = new Map(allProcs.map(p => [p.bookingId, p]));
+    const bookingMap = new Map(allBookings.map(b => [b.id, b]));
     let healedCount = 0;
     for (const inv of paidInvoices) {
+      if (inv.status === 'CANCELLED' || inv.status === 'REFUNDED') continue;
       const existingPayments = await db.select().from(payments).where(eq(payments.invoiceId, inv.id));
       const totalPaidInPayments = existingPayments.reduce((acc, p) => acc + p.amount, 0);
       const diff = inv.paidAmount - totalPaidInPayments;
@@ -1369,6 +1529,10 @@ async function autoHealMissingPayments() {
         console.log(`[Auto-Heal] Missing payment record for Invoice ${inv.invoiceNumber} (${diff}), auto-generating...`);
         const payNum = `PAY-HEAL-${inv.invoiceNumber.replace('INV-', '')}-${Date.now().toString().slice(-4)}`;
         const nowTime = new Date().toTimeString().split(' ')[0];
+        const bk = bookingMap.get(inv.bookingId);
+        const proc = procByBooking.get(inv.bookingId);
+        const isCompleted = proc?.status === 'COMPLETED' || bk?.status === 'COMPLETED';
+        const procPeriod = (proc?.procedureDate || bk?.bookingDate || inv.invoiceDate || new Date().toISOString().split('T')[0]).slice(0, 7);
         await db.insert(payments).values({
           paymentNumber: payNum,
           invoiceId: inv.id,
@@ -1381,6 +1545,9 @@ async function autoHealMissingPayments() {
           notes: 'Sinkronisasi pemulihan pembayaran invoice kasir',
           receivedBy: (inv as any).cashierStaffName || 'Staff Kasir',
           branchCode: inv.branchCode || 'PUSAT',
+          recognitionStatus: isCompleted ? 'RECOGNIZED' : 'DEFERRED',
+          recognizedPeriodMonth: isCompleted ? procPeriod : null,
+          procedureId: proc?.id || null,
         });
         healedCount++;
       }
@@ -3814,11 +3981,13 @@ async function ensureIncludedItemsForBooking(bookingId: number) {
           category: r.category,
           itemType: 'INCLUDED',
           quantity: r.quantity,
-          costPriceSnapshot: r.costPrice,
+          costPriceSnapshot: 0, // Aturan Bisnis: HPP item include paket = Rp 0
           sellPriceSnapshot: 0, // Included = Rp 0 tambahan untuk pasien
           discountAmount: 0,
           totalAmount: 0,
           isStockDeducted: false,
+          branchCode: booking.branchCode || 'PUSAT',
+          transactionDate: procList[0]?.procedureDate || booking.bookingDate || new Date().toISOString().split('T')[0],
           notes: r.notes || 'Termasuk dalam paket khitan',
         });
         existingIncludedProductIds.add(r.productId);
@@ -3873,11 +4042,13 @@ async function ensureIncludedItemsForBooking(bookingId: number) {
           category: item.category,
           itemType: 'INCLUDED',
           quantity: item.qty,
-          costPriceSnapshot: item.costPrice,
+          costPriceSnapshot: 0, // Aturan Bisnis: HPP item include paket = Rp 0
           sellPriceSnapshot: 0,
           discountAmount: 0,
           totalAmount: 0,
           isStockDeducted: false,
+          branchCode: booking.branchCode || 'PUSAT',
+          transactionDate: procList[0]?.procedureDate || booking.bookingDate || new Date().toISOString().split('T')[0],
           notes: item.notes,
         });
         existingIncludedProductIds.add(item.id);
@@ -4026,11 +4197,13 @@ app.post('/api/bookings/:id/package-selection', requireAuth, async (req: AuthReq
             category: 'CELANA_SUNAT',
             itemType: 'INCLUDED',
             quantity: qty,
-            costPriceSnapshot: p.costPrice,
+            costPriceSnapshot: 0,
             sellPriceSnapshot: 0,
             discountAmount: 0,
             totalAmount: 0,
             isStockDeducted: false,
+            branchCode: booking.branchCode || 'PUSAT',
+            transactionDate: lockStatus.procedure?.procedureDate || booking.bookingDate || new Date().toISOString().split('T')[0],
             notes: `Paket ${booking.patientCategoryId === 2 ? 'VIP' : 'Reguler'} - Celana Sunat (Ukuran ${meta.size || 'M'}) [${qty} pcs]`,
           });
         }
@@ -4128,11 +4301,13 @@ app.post('/api/bookings/:id/package-selection', requireAuth, async (req: AuthReq
             category: 'OBAT',
             itemType: 'INCLUDED',
             quantity: 1,
-            costPriceSnapshot: prod.costPrice,
+            costPriceSnapshot: 0,
             sellPriceSnapshot: 0,
             discountAmount: 0,
             totalAmount: 0,
             isStockDeducted: false,
+            branchCode: booking.branchCode || 'PUSAT',
+            transactionDate: lockStatus.procedure?.procedureDate || booking.bookingDate || new Date().toISOString().split('T')[0],
             notes: `Paket Obat Oral (${classificationLabel}): ${prod.name} [${meta.brand || ''}] (${meta.drugType || 'Sirup'})`,
           });
         }
@@ -4210,11 +4385,13 @@ app.post('/api/bookings/:id/items', requireAuth, async (req: AuthRequest, res) =
       category: product.category,
       itemType: isAddon ? 'ADDON' : 'INCLUDED',
       quantity: qty,
-      costPriceSnapshot: product.costPrice,
+      costPriceSnapshot: isAddon ? product.costPrice : 0,
       sellPriceSnapshot: price,
       discountAmount: discount,
       totalAmount: totalItem,
       isStockDeducted: false,
+      branchCode: booking.branchCode || 'PUSAT',
+      transactionDate: lockStatus.procedure?.procedureDate || new Date().toISOString().split('T')[0],
       notes: notes || (isAddon ? `Add-on: ${product.name}` : `Included: ${product.name}`),
     }).returning();
 
@@ -6475,7 +6652,7 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
           branchCode: targetBranch,
         }).returning();
 
-        // If DP paid, record payment transaction
+        // If DP paid, record payment transaction (DITAHAN / DEFERRED sampai tindakan sunat selesai)
         if (dp > 0) {
           const payNum = `PAY-${invoiceNumber.replace('INV-', '')}`;
           const nowTime = new Date().toTimeString().split(' ')[0];
@@ -6490,6 +6667,9 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
             referenceNumber: `DP-${bookingNumber}`,
             receivedBy: req.user?.name || 'Staff Pendaftaran',
             branchCode: targetBranch,
+            recognitionStatus: 'DEFERRED',
+            recognizedPeriodMonth: null,
+            procedureId: null,
           });
         }
 
@@ -6766,7 +6946,7 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
             status: newInvStatus,
           }).where(eq(invoices.id, inv.id));
 
-          // If DP amount changed or specified, synchronize payment record
+          // If DP amount changed or specified, synchronize payment record (DEFERRED until COMPLETED)
           if (finalDp > 0) {
             const dpPayments = await db.select().from(payments)
               .where(and(eq(payments.invoiceId, inv.id), eq(payments.paymentType, 'DP')));
@@ -6788,6 +6968,8 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
                 referenceNumber: `DP-${targetBooking.bookingNumber}`,
                 receivedBy: req.user?.name || 'Staff Kasir',
                 branchCode: inv.branchCode || targetBooking.branchCode || 'PUSAT',
+                recognitionStatus: targetBooking.status === 'COMPLETED' ? 'RECOGNIZED' : 'DEFERRED',
+                recognizedPeriodMonth: targetBooking.status === 'COMPLETED' ? String(dateStr).slice(0, 7) : null,
               });
             }
           }
@@ -6917,6 +7099,9 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
             referenceNumber: `DP-${bookingNumber}`,
             receivedBy: req.user?.name || 'Staff Pendaftaran',
             branchCode: targetBranch,
+            recognitionStatus: 'DEFERRED',
+            recognizedPeriodMonth: null,
+            procedureId: null,
           });
         }
       } catch (autoBkErr) {
@@ -7366,7 +7551,7 @@ app.post('/api/bookings', requireAuth, async (req: AuthRequest, res) => {
         branchCode: targetBranch,
       }).returning();
 
-      // 5. If DP paid, record payment
+      // 5. If DP paid, record payment (DEFERRED / ditahan sampai status tindakan COMPLETED)
       if (dp > 0) {
         const payNum = `PAY-${invoiceNumber.replace('INV-', '')}`;
         const nowTime = new Date().toTimeString().split(' ')[0];
@@ -7381,6 +7566,9 @@ app.post('/api/bookings', requireAuth, async (req: AuthRequest, res) => {
           referenceNumber: `DP-${bookingNumber}`,
           receivedBy: req.user?.name || 'Staff Kasir',
           branchCode: targetBranch,
+          recognitionStatus: 'DEFERRED',
+          recognizedPeriodMonth: null,
+          procedureId: null,
         });
       }
 
@@ -7489,15 +7677,36 @@ app.put('/api/bookings/:id', requireAuth, async (req: AuthRequest, res) => {
         notes: `Status diubah menjadi ${status} melalui menu edit booking`,
       });
 
-      // Jika status diubah ke COMPLETED, pastikan stok paket khitan & add-on terpotong
+      // Jika status diubah ke COMPLETED, akui omzet & potong stok paket/add-on
       if (status === 'COMPLETED') {
+        const now = new Date();
+        const completedProcsForBk = await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, bookingId));
+        const procDate = completedProcsForBk[0]?.procedureDate || existing[0].bookingDate || now.toISOString().split('T')[0];
+        const recPeriod = procDate.slice(0, 7);
+
+        await db.update(bookings)
+          .set({ revenueRecognizedAt: now, revenuePeriodMonth: recPeriod })
+          .where(eq(bookings.id, bookingId));
+
+        const invsForBk = await db.select().from(invoices).where(eq(invoices.bookingId, bookingId));
+        for (const invItem of invsForBk) {
+          if (invItem.status !== 'CANCELLED' && invItem.status !== 'REFUNDED') {
+            await db.update(payments)
+              .set({
+                recognitionStatus: 'RECOGNIZED',
+                recognizedPeriodMonth: recPeriod,
+                procedureId: completedProcsForBk[0]?.id || null,
+              })
+              .where(and(eq(payments.invoiceId, invItem.id), notInArray(payments.recognitionStatus, ['REFUNDED'])));
+          }
+        }
+
         await ensureIncludedItemsForBooking(bookingId);
         const itemsToDeduct = await db.select().from(transactionItems)
           .where(and(
             eq(transactionItems.bookingId, bookingId),
             eq(transactionItems.isStockDeducted, false)
           ));
-        const now = new Date();
         for (const item of itemsToDeduct) {
           const prod = await db.select().from(products).where(eq(products.id, item.productId));
           if (prod.length > 0) {
@@ -7523,7 +7732,7 @@ app.put('/api/bookings/:id', requireAuth, async (req: AuthRequest, res) => {
               performedBy: req.user?.name || 'Staff',
             });
             await db.update(transactionItems)
-              .set({ isStockDeducted: true, deductedAt: now })
+              .set({ isStockDeducted: true, deductedAt: now, transactionDate: procDate, branchCode: existing[0].branchCode || 'PUSAT' })
               .where(eq(transactionItems.id, item.id));
           }
         }
@@ -7823,6 +8032,9 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
 
     // 1. Mark procedure & booking as COMPLETED with SNAPSHOTS & saved clinical notes
     const now = new Date();
+    const recognitionDate = proc.procedureDate || now.toISOString().split('T')[0];
+    const recognizedPeriod = recognitionDate.slice(0, 7);
+
     await db.update(circumcisionProcedures)
       .set({ 
         status: 'COMPLETED', 
@@ -7845,7 +8057,11 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
       .where(eq(circumcisionProcedures.id, procedureId));
 
     await db.update(bookings)
-      .set({ status: 'COMPLETED' })
+      .set({
+        status: 'COMPLETED',
+        revenueRecognizedAt: now,
+        revenuePeriodMonth: recognizedPeriod,
+      })
       .where(eq(bookings.id, proc.bookingId));
 
     await db.update(queues)
@@ -7884,6 +8100,17 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
     } else if (targetInvoice && booking.branchCode && targetInvoice.branchCode !== booking.branchCode) {
       await db.update(invoices).set({ branchCode: booking.branchCode }).where(eq(invoices.id, targetInvoice.id));
       targetInvoice.branchCode = booking.branchCode;
+    }
+
+    // Akui DP & pembayaran sebelumnya untuk booking ini ke bulan selesai tindakan
+    if (targetInvoice && targetInvoice.status !== 'CANCELLED' && targetInvoice.status !== 'REFUNDED') {
+      await db.update(payments)
+        .set({
+          recognitionStatus: 'RECOGNIZED',
+          recognizedPeriodMonth: recognizedPeriod,
+          procedureId: proc.id,
+        })
+        .where(and(eq(payments.invoiceId, targetInvoice.id), notInArray(payments.recognitionStatus, ['REFUNDED'])));
     }
 
     // 2. Fetch Active Doctor Fee Rule and create Snapshot Doctor Fee Transaction based on Method & Condition
@@ -8019,7 +8246,14 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
         });
 
         await db.update(transactionItems)
-          .set({ isStockDeducted: true, deductedAt: now, procedureId })
+          .set({
+            isStockDeducted: true,
+            deductedAt: now,
+            procedureId,
+            branchCode: targetBranchForFee,
+            transactionDate: recognitionDate,
+            ...(item.itemType === 'INCLUDED' ? { costPriceSnapshot: 0 } : {}),
+          })
           .where(eq(transactionItems.id, item.id));
       }
     }
@@ -8178,11 +8412,24 @@ app.post('/api/invoices/:id/pay', requireAuth, async (req: AuthRequest, res) => 
 
     // Atomic Database Transaction
     const result = await db.transaction(async (tx) => {
-      // 1. Insert Payment Record
+      const relatedProcs = invoice.bookingId
+        ? await tx.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, invoice.bookingId))
+        : [];
+      const relatedBooking = invoice.bookingId
+        ? (await tx.select().from(bookings).where(eq(bookings.id, invoice.bookingId)))[0]
+        : undefined;
+      const completedProc = relatedProcs.find(p => p.status === 'COMPLETED');
+      const isProcedureFinished = Boolean(completedProc || relatedBooking?.status === 'COMPLETED');
+      const todayPayDate = new Date().toISOString().split('T')[0];
+      const procPeriod = (completedProc?.procedureDate || relatedBooking?.bookingDate || todayPayDate).slice(0, 7);
+      const payPeriod = todayPayDate.slice(0, 7);
+      const recognizedMonth = payPeriod > procPeriod ? payPeriod : procPeriod;
+
+      // 1. Insert Payment Record (RECOGNIZED hanya jika tindakan sunat sudah COMPLETED)
       const payRecord = await tx.insert(payments).values({
         paymentNumber,
         invoiceId,
-        paymentDate: new Date().toISOString().split('T')[0],
+        paymentDate: todayPayDate,
         paymentTime: nowTime,
         amount: payAmt,
         paymentMethod: paymentMethod || 'CASH',
@@ -8191,6 +8438,9 @@ app.post('/api/invoices/:id/pay', requireAuth, async (req: AuthRequest, res) => 
         notes: notes || '',
         receivedBy: req.user?.name || 'Staff Kasir',
         branchCode: invoice.branchCode || 'PUSAT',
+        recognitionStatus: isProcedureFinished ? 'RECOGNIZED' : 'DEFERRED',
+        recognizedPeriodMonth: isProcedureFinished ? recognizedMonth : null,
+        procedureId: completedProc?.id || null,
       }).returning();
 
       // 2. Update Invoice
@@ -8204,9 +8454,6 @@ app.post('/api/invoices/:id/pay', requireAuth, async (req: AuthRequest, res) => 
 
       // 3. Update Booking
       if (invoice.bookingId) {
-        const relatedProc = await tx.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, invoice.bookingId));
-        const isProcedureFinished = relatedProc.some(p => p.status === 'COMPLETED');
-
         await tx.update(bookings)
           .set({
             remainingAmount: newRemaining,
@@ -8257,7 +8504,7 @@ app.post('/api/invoices/:id/void', requireAuth, async (req: AuthRequest, res) =>
     const now = new Date();
     const performer = req.user?.name || req.user?.email || 'Admin';
 
-    // 1. Mark Invoice as CANCELLED
+    // 1. Mark Invoice as CANCELLED & linked payments as REFUNDED
     await db.update(invoices)
       .set({
         status: 'CANCELLED',
@@ -8267,6 +8514,10 @@ app.post('/api/invoices/:id/void', requireAuth, async (req: AuthRequest, res) =>
         notes: `${invoice.notes ? invoice.notes + ' | ' : ''}VOID: ${voidReason.trim()}`,
       })
       .where(eq(invoices.id, invoiceId));
+
+    await db.update(payments)
+      .set({ recognitionStatus: 'REFUNDED', recognizedPeriodMonth: null })
+      .where(eq(payments.invoiceId, invoiceId));
 
     // 2. Mark Doctor Fee as CANCELLED
     await db.update(doctorFeeTransactions)
@@ -8330,6 +8581,10 @@ app.put('/api/invoices/:id/cancel', requireAuth, async (req: AuthRequest, res) =
         notes: `Dibatalkan: ${voidReason}`,
       })
       .where(eq(invoices.id, invoiceId));
+
+    await db.update(payments)
+      .set({ recognitionStatus: 'REFUNDED', recognizedPeriodMonth: null })
+      .where(eq(payments.invoiceId, invoiceId));
 
     await recordAudit('CANCEL', 'INVOICE', String(invoiceId), req.user?.email || 'Admin', `Alasan pembatalan: ${voidReason}`);
     res.json({ success: true });
@@ -9034,15 +9289,20 @@ app.get('/api/expense-categories', async (req, res) => {
 
 app.post('/api/expenses', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const { expenseDate, categoryName, categoryId, expenseCategoryId, description, title, amount, paymentMethod } = req.body;
+    const { expenseDate, accountingPeriod, categoryName, categoryId, expenseCategoryId, description, title, amount, paymentMethod } = req.body;
     const num = await generateExpenseNumber();
     const resolvedDesc = description || title || 'Pengeluaran Operasional';
+    const resolvedDate = expenseDate || new Date().toISOString().split('T')[0];
+    const resolvedPeriod = (accountingPeriod && /^\d{4}-\d{2}$/.test(String(accountingPeriod)))
+      ? String(accountingPeriod)
+      : resolvedDate.slice(0, 7);
     const branchFilter = getBranchFilter(req);
     const targetBranch = (req.body.branchCode && req.body.branchCode !== 'ALL') ? req.body.branchCode : (branchFilter !== 'ALL' ? branchFilter : 'PUSAT');
 
     const inserted = await db.insert(expenseTransactions).values({
       transactionNumber: num,
-      expenseDate: expenseDate || new Date().toISOString().split('T')[0],
+      expenseDate: resolvedDate,
+      accountingPeriod: resolvedPeriod,
       categoryId: categoryId || expenseCategoryId || undefined,
       categoryName: categoryName || 'Operasional',
       description: resolvedDesc,
@@ -9053,7 +9313,7 @@ app.post('/api/expenses', requireAuth, async (req: AuthRequest, res) => {
       branchCode: targetBranch,
     }).returning();
 
-    await recordAudit('CREATE', 'EXPENSE', num, req.user?.email || 'Admin', `Pengeluaran Rp ${Number(amount).toLocaleString('id-ID')}: ${resolvedDesc}`);
+    await recordAudit('CREATE', 'EXPENSE', num, req.user?.email || 'Admin', `Pengeluaran Rp ${Number(amount).toLocaleString('id-ID')}: ${resolvedDesc} (Periode ${resolvedPeriod})`);
     const result = inserted[0];
     res.json({
       ...result,
@@ -9073,17 +9333,21 @@ app.put('/api/expenses/:id', requireAuth, async (req: AuthRequest, res) => {
       return res.status(404).json({ error: 'Data pengeluaran operasional tidak ditemukan' });
     }
 
-    const { expenseDate, categoryName, categoryId, expenseCategoryId, description, title, amount, paymentMethod, status } = req.body;
+    const { expenseDate, accountingPeriod, categoryName, categoryId, expenseCategoryId, description, title, amount, paymentMethod, status } = req.body;
     const resolvedDesc = description !== undefined ? description : (title !== undefined ? title : existing[0].description);
     const resolvedCatId = categoryId !== undefined ? categoryId : (expenseCategoryId !== undefined ? expenseCategoryId : existing[0].categoryId);
     const resolvedCatName = categoryName !== undefined ? categoryName : existing[0].categoryName;
     const resolvedAmount = amount !== undefined ? Number(amount) : existing[0].amount;
     const resolvedDate = expenseDate !== undefined ? expenseDate : existing[0].expenseDate;
+    const resolvedPeriod = (accountingPeriod && /^\d{4}-\d{2}$/.test(String(accountingPeriod)))
+      ? String(accountingPeriod)
+      : (expenseDate !== undefined ? resolvedDate.slice(0, 7) : (existing[0].accountingPeriod || resolvedDate.slice(0, 7)));
     const resolvedPaymentMethod = paymentMethod !== undefined ? paymentMethod : existing[0].paymentMethod;
     const resolvedStatus = status !== undefined ? status : existing[0].status;
 
     const updated = await db.update(expenseTransactions).set({
       expenseDate: resolvedDate,
+      accountingPeriod: resolvedPeriod,
       categoryId: resolvedCatId,
       categoryName: resolvedCatName,
       description: resolvedDesc,
@@ -9188,6 +9452,7 @@ app.post('/api/documents/:procedureId/consent', requireAuth, async (req: AuthReq
 app.get('/api/reports/dashboard', async (req, res) => {
   try {
     await autoHealMissingPayments();
+    await syncFinancialRecognitionAndPeriods();
     await syncDoctorFeesWithReports();
     const today = new Date().toISOString().split('T')[0];
     const currentMonth = today.slice(0, 7); // YYYY-MM
@@ -9199,27 +9464,69 @@ app.get('/api/reports/dashboard', async (req, res) => {
     let allBookings = await db.select().from(bookings);
     allBookings = filterByBranch(allBookings, branchFilter);
     const todayBookings = allBookings.filter(b => b.bookingDate === today);
-    let todayProcedures = await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.procedureDate, today));
-    todayProcedures = filterByBranch(todayProcedures, branchFilter);
-    const completedProcedures = todayProcedures.filter(p => p.status === 'COMPLETED');
 
-    // 2. Financial Metrics: Revenue (Real payments received)
+    let allProcs = await db.select().from(circumcisionProcedures);
+    allProcs = filterByBranch(allProcs, branchFilter);
+    const todayProcedures = allProcs.filter(p => p.procedureDate === today);
+    const completedProcedures = todayProcedures.filter(p => p.status === 'COMPLETED');
+    const completedMonthProcedures = allProcs.filter(p => p.status === 'COMPLETED' && (p.procedureDate || '').startsWith(currentMonth));
+
+    const bookingMap = new Map(allBookings.map(b => [b.id, b]));
+    const procByBooking = new Map<number, typeof allProcs[number]>();
+    for (const pr of allProcs) {
+      const existing = procByBooking.get(pr.bookingId);
+      if (!existing || (pr.status === 'COMPLETED' && existing.status !== 'COMPLETED')) {
+        procByBooking.set(pr.bookingId, pr);
+      }
+    }
+
+    let allInvoicesAll = await db.select().from(invoices);
+    allInvoicesAll = filterByBranch(allInvoicesAll, branchFilter);
+    const invoiceMap = new Map(allInvoicesAll.map(i => [i.id, i]));
+
+    // 2. Financial Metrics: Revenue ONLY from COMPLETED procedures (DP ditahan sampai tindakan COMPLETED)
     let allPayments = await db.select().from(payments);
     allPayments = filterByBranch(allPayments, branchFilter);
-    const todayPayments = allPayments.filter(p => p.paymentDate === today);
-    const monthPayments = allPayments.filter(p => p.paymentDate.startsWith(currentMonth));
-    const yearPayments = allPayments.filter(p => p.paymentDate.startsWith(currentYear));
 
-    const revenueToday = todayPayments.reduce((acc, p) => acc + p.amount, 0);
-    const revenueMonth = monthPayments.reduce((acc, p) => acc + p.amount, 0);
-    const revenueYear = yearPayments.reduce((acc, p) => acc + p.amount, 0);
+    let revenueToday = 0;
+    let revenueMonth = 0;
+    let revenueYear = 0;
+    let deferredDpMonth = 0;
+    let deferredDpTotal = 0;
 
-    // 3. Operational Expenses
+    for (const pm of allPayments) {
+      if (pm.recognitionStatus === 'REFUNDED') continue;
+      const inv = invoiceMap.get(pm.invoiceId);
+      if (!inv || inv.status === 'CANCELLED' || inv.status === 'REFUNDED') continue;
+      const bk = bookingMap.get(inv.bookingId);
+      if (bk && (bk.status === 'CANCELLED' || bk.status === 'NO_SHOW')) continue;
+
+      const proc = bk ? procByBooking.get(bk.id) : undefined;
+      const isCompleted = proc?.status === 'COMPLETED' || bk?.status === 'COMPLETED';
+      const amt = pm.amount || 0;
+
+      if (isCompleted) {
+        const procDate = proc?.procedureDate || bk?.bookingDate || pm.paymentDate || '';
+        const effectiveRecDate = (pm.paymentDate && procDate && pm.paymentDate > procDate) ? pm.paymentDate : procDate;
+        const effectiveRecMonth = pm.recognizedPeriodMonth || effectiveRecDate.slice(0, 7);
+
+        if (effectiveRecDate === today) revenueToday += amt;
+        if (effectiveRecMonth === currentMonth) revenueMonth += amt;
+        if (effectiveRecMonth.startsWith(currentYear)) revenueYear += amt;
+      } else {
+        deferredDpTotal += amt;
+        if ((pm.paymentDate || '').startsWith(currentMonth)) {
+          deferredDpMonth += amt;
+        }
+      }
+    }
+
+    // 3. Operational Expenses (strictly aligned with accounting_period for monthly P&L)
     let allExpenses = await db.select().from(expenseTransactions).where(eq(expenseTransactions.status, 'PAID'));
-    allExpenses = filterByBranch(allExpenses, branchFilter);
+    allExpenses = filterByBranch(allExpenses, branchFilter).filter(e => e.categoryName !== 'Fee Dokter Khitan');
     const todayExpenses = allExpenses.filter(e => e.expenseDate === today);
-    const monthExpenses = allExpenses.filter(e => e.expenseDate.startsWith(currentMonth));
-    const yearExpenses = allExpenses.filter(e => e.expenseDate.startsWith(currentYear));
+    const monthExpenses = allExpenses.filter(e => (e.accountingPeriod || (e.expenseDate || '').slice(0, 7)) === currentMonth);
+    const yearExpenses = allExpenses.filter(e => (e.accountingPeriod || (e.expenseDate || '').slice(0, 7)).startsWith(currentYear));
 
     const expenseToday = todayExpenses.reduce((acc, e) => acc + e.amount, 0);
     const expenseMonth = monthExpenses.reduce((acc, e) => acc + e.amount, 0);
@@ -9228,7 +9535,7 @@ app.get('/api/reports/dashboard', async (req, res) => {
     // 4. Doctor Fees (Obligations from completed procedures)
     let allFees = await db.select().from(doctorFeeTransactions).where(notInArray(doctorFeeTransactions.status, ['CANCELLED']));
     allFees = filterByBranch(allFees, branchFilter);
-    const monthFees = allFees.filter(f => f.feeDate.startsWith(currentMonth));
+    const monthFees = allFees.filter(f => (f.feeDate || '').startsWith(currentMonth));
     const feeMonthTotal = monthFees.reduce((acc, f) => acc + f.feeAmount, 0);
     const feePending = allFees.filter(f => f.status === 'PENDING').reduce((acc, f) => acc + f.feeAmount, 0);
     const feeApproved = allFees.filter(f => f.status === 'APPROVED').reduce((acc, f) => acc + f.feeAmount, 0);
@@ -9237,22 +9544,21 @@ app.get('/api/reports/dashboard', async (req, res) => {
     // 4b. Employee Fees (Assistant fees from completed procedures)
     let allEmpFees = await db.select().from(employeeFeeTransactions).where(notInArray(employeeFeeTransactions.status, ['CANCELLED']));
     allEmpFees = filterByBranch(allEmpFees, branchFilter);
-    const monthEmpFees = allEmpFees.filter(f => f.procedureDate.startsWith(currentMonth));
+    const monthEmpFees = allEmpFees.filter(f => (f.procedureDate || '').startsWith(currentMonth));
     const employeeFeeMonthTotal = monthEmpFees.reduce((acc, f) => acc + f.feeAmount, 0);
 
-    // 4c. Staff Salaries (Paid payrolls)
+    // 4c. Staff Salaries (Paid payrolls — exclude patientFeeTotal to prevent double-counting employeeFeeTransactions)
     let allPayrolls = await db.select().from(payrolls).where(eq(payrolls.status, 'PAID'));
     allPayrolls = filterByBranch(allPayrolls, branchFilter);
     const monthPayrolls = allPayrolls.filter(p => p.periodMonth === currentMonth);
-    const salariesMonthTotal = monthPayrolls.reduce((acc, p) => acc + p.basicSalary, 0);
+    const salariesMonthTotal = monthPayrolls.reduce((acc, p) => acc + Math.max(0, (p.netSalary || 0) - (p.patientFeeTotal || 0)), 0);
 
-    // 5. Net Profit Calculation = Revenue - Operational Expenses - Doctor Fees - Employee Fees - Salaries
+    // 5. Net Profit Calculation = Recognized Revenue - Operational Expenses - Doctor Fees - Employee Fees - Salaries
     const netProfitMonth = revenueMonth - expenseMonth - feeMonthTotal - employeeFeeMonthTotal - salariesMonthTotal;
 
     // 6. Receivables (Total Piutang)
-    let allInvoices = await db.select().from(invoices).where(inArray(invoices.status, ['UNPAID', 'PARTIAL']));
-    allInvoices = filterByBranch(allInvoices, branchFilter);
-    const totalPiutang = allInvoices.reduce((acc, inv) => acc + inv.remainingAmount, 0);
+    const unpaidInvoices = allInvoicesAll.filter(inv => inv.status === 'UNPAID' || inv.status === 'PARTIAL');
+    const totalPiutang = unpaidInvoices.reduce((acc, inv) => acc + inv.remainingAmount, 0);
 
     // 7. Patient Categories Breakdown (REGULER vs VIP)
     const vipBookings = allBookings.filter(b => b.patientCategoryId === 2 && b.status !== 'CANCELLED');
@@ -9271,10 +9577,13 @@ app.get('/api/reports/dashboard', async (req, res) => {
       summary: {
         patientsToday: todayBookings.length,
         completedToday: completedProcedures.length,
+        completedMonth: completedMonthProcedures.length,
         bookingsToday: todayBookings.length,
         revenueToday,
         revenueMonth,
         revenueYear,
+        deferredDpMonth,
+        deferredDpTotal,
         expenseToday,
         expenseMonth,
         expenseYear,
@@ -9308,122 +9617,280 @@ app.get('/api/reports/profit-loss', async (req, res) => {
     const endDate = (req.query.endDate as string) || '';
     const branchFilter = getBranchFilter(req);
 
-    // Auto-heal any orphaned invoices missing payment records & sync doctor fees first
+    // Auto-heal any orphaned invoices missing payment records, sync recognition states & doctor fees
     await autoHealMissingPayments();
+    await syncFinancialRecognitionAndPeriods();
     await syncDoctorFeesWithReports();
 
-    let allPayments = await db.select().from(payments);
-    let pms = allPayments.filter(p => {
+    // Detect if period represents whole month(s) (e.g., 2026-12-01..2026-12-31) vs single/custom days
+    const startDay = startDate.length >= 10 ? Number(startDate.slice(8, 10)) : 0;
+    const endDay = endDate.length >= 10 ? Number(endDate.slice(8, 10)) : 0;
+    const isFullMonthRange = !isAllTime && Boolean(startDate && endDate && startDay === 1 && endDay >= 28);
+    const isSingleDayRange = !isAllTime && Boolean(startDate && endDate && startDate === endDate);
+    const startMonth = startDate ? startDate.slice(0, 7) : '';
+    const endMonth = endDate ? endDate.slice(0, 7) : '';
+
+    const isDateInPeriod = (dateStr?: string | null) => {
       if (isAllTime) return true;
-      const d = p.paymentDate || '';
+      const d = (dateStr || '').trim();
+      if (!d) return false;
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate) return false;
       return true;
-    });
-    pms = filterByBranch(pms, branchFilter);
-    const totalRevenue = pms.reduce((acc, p) => acc + p.amount, 0);
+    };
 
-    // Calculate Product Add-ons Revenue and HPP from deducted transaction items
-    const txnItems = await db.select().from(transactionItems);
-    const addonItems = txnItems.filter(i => i.itemType === 'ADDON');
-    const addonRevenue = addonItems.reduce((acc, i) => acc + i.totalAmount, 0);
-    const packageRevenue = Math.max(0, totalRevenue - addonRevenue);
-
-    // HPP / COGS (Cost of goods sold / disbursed) in selected period
-    const allCostItems = txnItems.filter(i => {
-      if (!i.isStockDeducted) return false;
-      const d = i.deductedAt ? new Date(i.deductedAt).toISOString().split('T')[0] : '';
+    const isMonthInPeriod = (monthStr?: string | null) => {
       if (isAllTime) return true;
-      if (startDate && d && d < startDate) return false;
-      if (endDate && d && d > endDate) return false;
+      const m = (monthStr || '').slice(0, 7);
+      if (!m) return false;
+      if (startMonth && m < startMonth) return false;
+      if (endMonth && m > endMonth) return false;
       return true;
-    });
-    const productHppTotal = allCostItems.reduce((acc, i) => acc + (i.costPriceSnapshot * i.quantity), 0);
-    const addonHpp = allCostItems.filter(i => i.itemType === 'ADDON').reduce((acc, i) => acc + (i.costPriceSnapshot * i.quantity), 0);
-    const includedHpp = allCostItems.filter(i => i.itemType === 'INCLUDED').reduce((acc, i) => acc + (i.costPriceSnapshot * i.quantity), 0);
+    };
+
+    // Fetch all required datasets once
+    const [
+      allPaymentsRaw,
+      allTxnItemsRaw,
+      allProductsRaw,
+      allExpensesRaw,
+      allDocFeesRaw,
+      allEmpFeesRaw,
+      allPayrollsRaw,
+      allProcsRaw,
+      allInvoicesRaw,
+      allBookingsRaw,
+      allBranchesRaw,
+    ] = await Promise.all([
+      db.select().from(payments),
+      db.select().from(transactionItems),
+      db.select().from(products).where(eq(products.isActive, true)),
+      db.select().from(expenseTransactions).where(eq(expenseTransactions.status, 'PAID')),
+      db.select().from(doctorFeeTransactions).where(notInArray(doctorFeeTransactions.status, ['CANCELLED'])),
+      db.select().from(employeeFeeTransactions).where(notInArray(employeeFeeTransactions.status, ['CANCELLED'])),
+      db.select().from(payrolls).where(eq(payrolls.status, 'PAID')),
+      db.select().from(circumcisionProcedures),
+      db.select().from(invoices),
+      db.select().from(bookings),
+      db.select().from(branches).orderBy(branches.id),
+    ]);
+
+    const computePnlForScope = (scopeBranch: string) => {
+      const matchBranch = (rowBranch?: string | null) => {
+        if (!scopeBranch || scopeBranch === 'ALL') return true;
+        return (rowBranch || 'PUSAT').toUpperCase() === scopeBranch.toUpperCase();
+      };
+
+      const scopedBookings = allBookingsRaw.filter(b => matchBranch(b.branchCode));
+      const scopedProcs = allProcsRaw.filter(p => matchBranch(p.branchCode));
+      const scopedInvoices = allInvoicesRaw.filter(i => matchBranch(i.branchCode));
+      const scopedPayments = allPaymentsRaw.filter(p => matchBranch(p.branchCode));
+
+      const bookingMap = new Map(scopedBookings.map(b => [b.id, b]));
+      const invoiceMap = new Map(scopedInvoices.map(i => [i.id, i]));
+      const procByBooking = new Map<number, typeof allProcsRaw[number]>();
+      for (const pr of scopedProcs) {
+        const existing = procByBooking.get(pr.bookingId);
+        if (!existing || (pr.status === 'COMPLETED' && existing.status !== 'COMPLETED')) {
+          procByBooking.set(pr.bookingId, pr);
+        }
+      }
+
+      // 1. Recognized Revenue (ONLY COMPLETED procedures) vs Deferred DP (ditahan sampai sunat selesai)
+      const recognizedPayments: typeof allPaymentsRaw = [];
+      const deferredPeriodDpPatients = new Set<string>();
+      const deferredPeriodDpBookings = new Set<number>();
+      let deferredPeriodDpAmount = 0;
+
+      const deferredAllActivePatients = new Set<string>();
+      const deferredAllActiveBookings = new Set<number>();
+      let deferredAllActiveAmount = 0;
+
+      for (const pm of scopedPayments) {
+        if (pm.recognitionStatus === 'REFUNDED') continue;
+        const inv = invoiceMap.get(pm.invoiceId);
+        if (!inv || inv.status === 'CANCELLED' || inv.status === 'REFUNDED') continue;
+        const bk = bookingMap.get(inv.bookingId);
+        if (bk && (bk.status === 'CANCELLED' || bk.status === 'NO_SHOW')) continue;
+
+        const proc = bk ? procByBooking.get(bk.id) : undefined;
+        const isCompleted = proc?.status === 'COMPLETED' || bk?.status === 'COMPLETED';
+        const patKey = inv.patientId ? `PAT-${inv.patientId}` : `INV-${inv.id}`;
+
+        if (isCompleted) {
+          const procDate = proc?.procedureDate || bk?.bookingDate || pm.paymentDate || '';
+          const effectiveRecDate = (pm.paymentDate && procDate && pm.paymentDate > procDate) ? pm.paymentDate : procDate;
+          const recMonth = pm.recognizedPeriodMonth || effectiveRecDate.slice(0, 7);
+
+          const inPeriod = isAllTime
+            ? true
+            : isFullMonthRange
+            ? isMonthInPeriod(recMonth)
+            : isDateInPeriod(effectiveRecDate);
+
+          if (inPeriod) {
+            recognizedPayments.push(pm);
+          }
+        } else {
+          deferredAllActiveAmount += pm.amount || 0;
+          deferredAllActivePatients.add(patKey);
+          if (bk) deferredAllActiveBookings.add(bk.id);
+
+          const dpInPeriod = isAllTime
+            ? true
+            : isFullMonthRange
+            ? isMonthInPeriod((pm.paymentDate || '').slice(0, 7))
+            : isDateInPeriod(pm.paymentDate);
+
+          if (dpInPeriod) {
+            deferredPeriodDpAmount += pm.amount || 0;
+            deferredPeriodDpPatients.add(patKey);
+            if (bk) deferredPeriodDpBookings.add(bk.id);
+          }
+        }
+      }
+
+      const totalRevenue = recognizedPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
+
+      // 2. Add-ons (Luar Paket) & Zero HPP untuk Paket Included
+      // Aturan Bisnis:
+      // - Item INCLUDED (obat/celana paket standar) memiliki HPP = Rp 0 di Laporan Laba Rugi.
+      // - Item ADDON di luar paket dihitung berdasarkan cabang, status tindakan selesai, & periode.
+      const completedAddonItems = allTxnItemsRaw.filter(item => {
+        if (item.itemType !== 'ADDON') return false;
+        const bk = bookingMap.get(item.bookingId);
+        if (bk && (bk.status === 'CANCELLED' || bk.status === 'NO_SHOW')) return false;
+        const inv = item.invoiceId ? invoiceMap.get(item.invoiceId) : undefined;
+        if (inv && (inv.status === 'CANCELLED' || inv.status === 'REFUNDED')) return false;
+
+        const itemBranch = item.branchCode || bk?.branchCode || inv?.branchCode || 'PUSAT';
+        if (!matchBranch(itemBranch)) return false;
+
+        const proc = bk ? procByBooking.get(bk.id) : undefined;
+        const isCompleted = proc?.status === 'COMPLETED' || bk?.status === 'COMPLETED';
+        if (!isCompleted) return false;
+
+        const effectiveDate =
+          proc?.procedureDate ||
+          item.transactionDate ||
+          (item.deductedAt ? new Date(item.deductedAt).toISOString().split('T')[0] : '') ||
+          bk?.bookingDate ||
+          '';
+
+        if (isAllTime) return true;
+        if (isFullMonthRange) return isMonthInPeriod(effectiveDate.slice(0, 7));
+        return isDateInPeriod(effectiveDate);
+      });
+
+      const addonRevenueRaw = completedAddonItems.reduce((acc, i) => acc + (i.totalAmount || 0), 0);
+      const addonRevenue = Math.min(totalRevenue, addonRevenueRaw);
+      const packageRevenue = Math.max(0, totalRevenue - addonRevenue);
+
+      const addonHpp = completedAddonItems.reduce((acc, i) => acc + ((i.costPriceSnapshot || 0) * (i.quantity || 0)), 0);
+      const includedHpp = 0; // Kebijakan HPP Paket Include = Rp 0
+      const productHppTotal = addonHpp;
+
+      // 3. Operating Expenses (Disinkronkan ketat dengan accounting_period per bulan)
+      const exps = allExpensesRaw.filter(e => {
+        if (!matchBranch(e.branchCode)) return false;
+        if (e.categoryName === 'Fee Dokter Khitan') return false;
+        if (isAllTime) return true;
+        const periodMonth = e.accountingPeriod || (e.expenseDate || '').slice(0, 7);
+        if (isFullMonthRange) return isMonthInPeriod(periodMonth);
+        if (isSingleDayRange) return e.expenseDate === startDate && periodMonth === startMonth;
+        return isDateInPeriod(e.expenseDate);
+      });
+
+      const expenseByCategory: Record<string, number> = {};
+      let totalOperatingExpense = 0;
+      for (const e of exps) {
+        expenseByCategory[e.categoryName] = (expenseByCategory[e.categoryName] || 0) + (e.amount || 0);
+        totalOperatingExpense += (e.amount || 0);
+      }
+
+      // 4. Doctor Fees
+      const fees = allDocFeesRaw.filter(f => {
+        if (!matchBranch(f.branchCode)) return false;
+        if (isAllTime) return true;
+        if (isFullMonthRange) return isMonthInPeriod((f.feeDate || '').slice(0, 7));
+        return isDateInPeriod(f.feeDate);
+      });
+      const totalDoctorFee = fees.reduce((acc, f) => acc + (f.feeAmount || 0), 0);
+
+      // 5. Employee Assistant Fees
+      const empFees = allEmpFeesRaw.filter(f => {
+        if (!matchBranch(f.branchCode)) return false;
+        if (isAllTime) return true;
+        if (isFullMonthRange) return isMonthInPeriod((f.procedureDate || '').slice(0, 7));
+        return isDateInPeriod(f.procedureDate);
+      });
+      const totalEmployeeFee = empFees.reduce((acc, f) => acc + (f.feeAmount || 0), 0);
+
+      // 6. Staff Salaries / Payroll (Strictly by periodMonth; exclude patientFeeTotal to avoid double counting employeeFees)
+      const paidPayrolls = allPayrollsRaw.filter(p => {
+        if (!matchBranch(p.branchCode)) return false;
+        if (isAllTime) return true;
+        const pMonth = p.periodMonth || (p.paymentDate || '').slice(0, 7);
+        if (isSingleDayRange) return p.paymentDate === startDate;
+        return isMonthInPeriod(pMonth);
+      });
+      const totalSalaries = paidPayrolls.reduce(
+        (acc, p) => acc + Math.max(0, (p.netSalary || 0) - (p.patientFeeTotal || 0)),
+        0
+      );
+      const employeeFeesAndSalaries = totalEmployeeFee + totalSalaries;
+
+      // 7. Completed Procedures in selected period
+      const completedProcs = scopedProcs.filter(p => {
+        if (p.status !== 'COMPLETED') return false;
+        if (isAllTime) return true;
+        if (isFullMonthRange) return isMonthInPeriod((p.procedureDate || '').slice(0, 7));
+        return isDateInPeriod(p.procedureDate);
+      });
+
+      const totalBeban = totalOperatingExpense + totalDoctorFee + employeeFeesAndSalaries + productHppTotal;
+      const netProfit = totalRevenue - totalBeban;
+
+      return {
+        scopedProcs,
+        completedProcs,
+        scopedInvoices,
+        recognizedPayments,
+        totalRevenue,
+        packageRevenue,
+        addonRevenue,
+        productHppTotal,
+        includedHpp,
+        addonHpp,
+        expenseByCategory,
+        totalOperatingExpense,
+        totalDoctorFee,
+        totalEmployeeFee,
+        totalSalaries,
+        employeeFeesAndSalaries,
+        totalBeban,
+        netProfit,
+        deferredDpStats: {
+          dpAmount: deferredPeriodDpAmount,
+          dpPatients: deferredPeriodDpPatients.size,
+          dpBookings: deferredPeriodDpBookings.size,
+          totalActiveDpAmount: deferredAllActiveAmount,
+          totalActiveDpPatients: deferredAllActivePatients.size,
+          totalActiveDpBookings: deferredAllActiveBookings.size,
+        },
+        invoiceMap,
+      };
+    };
+
+    const mainRes = computePnlForScope(branchFilter);
 
     // Current Inventory Valuation (Total Aset Gudang)
-    let allProducts = await db.select().from(products).where(eq(products.isActive, true));
-    allProducts = filterByBranch(allProducts, branchFilter);
-    const totalPhysicalStock = allProducts.reduce((acc, p) => acc + Math.max(0, p.stock), 0);
-    const totalStockAssetValuation = allProducts.reduce((acc, p) => acc + (Math.max(0, p.stock) * p.costPrice), 0);
-    const totalStockSellPotential = allProducts.reduce((acc, p) => acc + (Math.max(0, p.stock) * p.sellPrice), 0);
+    const scopedProducts = filterByBranch(allProductsRaw, branchFilter);
+    const totalPhysicalStock = scopedProducts.reduce((acc, p) => acc + Math.max(0, p.stock), 0);
+    const totalStockAssetValuation = scopedProducts.reduce((acc, p) => acc + (Math.max(0, p.stock) * p.costPrice), 0);
+    const totalStockSellPotential = scopedProducts.reduce((acc, p) => acc + (Math.max(0, p.stock) * p.sellPrice), 0);
 
-    let allExpenses = await db.select().from(expenseTransactions).where(eq(expenseTransactions.status, 'PAID'));
-    let exps = allExpenses.filter(e => {
-      if (isAllTime) return true;
-      const d = e.expenseDate || '';
-      if (startDate && d < startDate) return false;
-      if (endDate && d > endDate) return false;
-      return true;
-    });
-    exps = filterByBranch(exps, branchFilter);
-
-    // Group expenses by category
-    const expenseByCategory: Record<string, number> = {};
-    let totalOperatingExpense = 0;
-    for (const e of exps) {
-      if (e.categoryName === 'Fee Dokter Khitan') continue; // Dilaporkan terpisah di pos beban Fee Dokter agar tidak double-counting
-      expenseByCategory[e.categoryName] = (expenseByCategory[e.categoryName] || 0) + e.amount;
-      totalOperatingExpense += e.amount;
-    }
-
-    let allDocFees = await db.select().from(doctorFeeTransactions).where(notInArray(doctorFeeTransactions.status, ['CANCELLED']));
-    let fees = allDocFees.filter(f => {
-      if (isAllTime) return true;
-      const d = f.feeDate || '';
-      if (startDate && d < startDate) return false;
-      if (endDate && d > endDate) return false;
-      return true;
-    });
-    fees = filterByBranch(fees, branchFilter);
-    const totalDoctorFee = fees.reduce((acc, f) => acc + f.feeAmount, 0);
-
-    let allEmpFees = await db.select().from(employeeFeeTransactions).where(notInArray(employeeFeeTransactions.status, ['CANCELLED']));
-    let empFees = allEmpFees.filter(f => {
-      if (isAllTime) return true;
-      const d = f.procedureDate || '';
-      if (startDate && d < startDate) return false;
-      if (endDate && d > endDate) return false;
-      return true;
-    });
-    empFees = filterByBranch(empFees, branchFilter);
-    const totalEmployeeFee = empFees.reduce((acc, f) => acc + f.feeAmount, 0);
-
-    let allPayrolls = await db.select().from(payrolls).where(eq(payrolls.status, 'PAID'));
-    let paidPayrolls = allPayrolls.filter(p => {
-      if (isAllTime) return true;
-      const d = p.paymentDate || '';
-      if (startDate && d < startDate) return false;
-      if (endDate && d > endDate) return false;
-      return true;
-    });
-    paidPayrolls = filterByBranch(paidPayrolls, branchFilter);
-    const totalSalaries = paidPayrolls.reduce((acc, p) => acc + p.basicSalary, 0);
-
-    // Circumcision Procedures count in selected period
-    let allProcs = await db.select().from(circumcisionProcedures);
-    allProcs = filterByBranch(allProcs, branchFilter);
-    const completedProcs = allProcs.filter(p => {
-      if (p.status !== 'COMPLETED') return false;
-      if (isAllTime) return true;
-      const d = p.procedureDate || '';
-      if (startDate && d < startDate) return false;
-      if (endDate && d > endDate) return false;
-      return true;
-    });
-
-    const totalBeban = totalOperatingExpense + totalDoctorFee + totalEmployeeFee + totalSalaries + productHppTotal;
-    const netProfit = totalRevenue - totalBeban;
-
-    // Fetch invoices for patient mapping & status breakdown
-    let allInvoicesForMap = await db.select().from(invoices);
-    allInvoicesForMap = filterByBranch(allInvoicesForMap, branchFilter);
-    const invoiceMap = new Map<number, typeof allInvoicesForMap[number]>();
-    for (const inv of allInvoicesForMap) {
-      invoiceMap.set(inv.id, inv);
-    }
-
+    // Payment Methods & Status Breakdown (from RECOGNIZED payments only)
     const getMethodBucket = (method?: string | null) => {
       const m = (method || '').toUpperCase().trim();
       if (m === 'CASH') return 'cash' as const;
@@ -9433,8 +9900,8 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       return 'other' as const;
     };
 
-    const getPatientKeyFromPayment = (p: typeof pms[number]) => {
-      const inv = invoiceMap.get(p.invoiceId);
+    const getPatientKeyFromPayment = (p: typeof mainRes.recognizedPayments[number]) => {
+      const inv = mainRes.invoiceMap.get(p.invoiceId);
       return inv?.patientId ? `PAT-${inv.patientId}` : `INV-${p.invoiceId}`;
     };
 
@@ -9454,7 +9921,7 @@ app.get('/api/reports/profit-loss', async (req, res) => {
     let partialPayAmount = 0;
     let fullPayAmount = 0;
 
-    for (const p of pms) {
+    for (const p of mainRes.recognizedPayments) {
       const bucket = getMethodBucket(p.paymentMethod);
       const patKey = getPatientKeyFromPayment(p);
       methodBuckets[bucket].amount += p.amount || 0;
@@ -9475,16 +9942,12 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       }
     }
 
-    // Invoice status counts for invoices active/created in this period or paid in this period
-    const paidInvIdSet = new Set(pms.map(p => p.invoiceId));
-    const periodInvoices = allInvoicesForMap.filter(inv => {
+    const paidInvIdSet = new Set(mainRes.recognizedPayments.map(p => p.invoiceId));
+    const periodInvoices = mainRes.scopedInvoices.filter(inv => {
       if (inv.status === 'CANCELLED' || inv.status === 'REFUNDED') return false;
       if (isAllTime) return true;
       if (paidInvIdSet.has(inv.id)) return true;
-      const d = inv.invoiceDate || '';
-      if (startDate && d < startDate) return false;
-      if (endDate && d > endDate) return false;
-      return true;
+      return isDateInPeriod(inv.invoiceDate);
     });
 
     const paidStatusPatients = new Set<string>();
@@ -9501,7 +9964,6 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       }
     }
 
-    // Payment methods summary
     const paymentMethodsSummary = {
       cash: methodBuckets.cash.amount,
       transfer: methodBuckets.transfer.amount,
@@ -9537,7 +9999,7 @@ app.get('/api/reports/profit-loss', async (req, res) => {
         transactionCount: methodBuckets.other.trxCount,
       },
       totalPatients: allPayingPatients.size,
-      totalTransactions: pms.length,
+      totalTransactions: mainRes.recognizedPayments.length,
     };
 
     const paymentStatusStats = {
@@ -9552,6 +10014,48 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       fullPayAmount,
     };
 
+    // Per-Branch Net Profit Breakdown (Laba Bersih per Cabang)
+    const branchNameMap = new Map<string, string>();
+    for (const br of allBranchesRaw) {
+      if (br.code) branchNameMap.set(br.code.toUpperCase(), br.name || br.code);
+    }
+    const candidateBranchCodes = new Set<string>();
+    for (const br of allBranchesRaw) {
+      if (br.isActive !== false && br.code) candidateBranchCodes.add(br.code.toUpperCase());
+    }
+    for (const b of allBookingsRaw) if (b.branchCode) candidateBranchCodes.add(b.branchCode.toUpperCase());
+    for (const e of allExpensesRaw) if (e.branchCode) candidateBranchCodes.add(e.branchCode.toUpperCase());
+    for (const p of allPaymentsRaw) if (p.branchCode) candidateBranchCodes.add(p.branchCode.toUpperCase());
+    if (candidateBranchCodes.size === 0) candidateBranchCodes.add('PUSAT');
+
+    // If user is locked to a specific branch (non-owner), only compute that branch in breakdown
+    const authUser = (req as AuthRequest).user;
+    const isSuperUser = !authUser || authUser.role === 'SUPER_ADMIN' || authUser.role === 'OWNER' || authUser.role === 'ADMIN' || !authUser.branchCode || authUser.branchCode === 'ALL';
+    const breakdownCodes = isSuperUser
+      ? Array.from(candidateBranchCodes)
+      : [branchFilter !== 'ALL' ? branchFilter.toUpperCase() : 'PUSAT'];
+
+    const branchBreakdown = breakdownCodes.map(code => {
+      const bRes = computePnlForScope(code);
+      return {
+        branchCode: code,
+        branchName: branchNameMap.get(code) || (code === 'PUSAT' ? 'Klinik Pusat' : `Cabang ${code}`),
+        completedProceduresCount: bRes.completedProcs.length,
+        revenue: bRes.totalRevenue,
+        packageRevenue: bRes.packageRevenue,
+        addonRevenue: bRes.addonRevenue,
+        doctorFees: bRes.totalDoctorFee,
+        employeeFeesAndSalaries: bRes.employeeFeesAndSalaries,
+        operatingExpenses: bRes.totalOperatingExpense,
+        addonHpp: bRes.addonHpp,
+        totalExpenses: bRes.totalBeban,
+        netProfit: bRes.netProfit,
+        deferredDpAmount: bRes.deferredDpStats.dpAmount,
+        deferredDpPatients: bRes.deferredDpStats.dpPatients,
+        totalActiveDpAmount: bRes.deferredDpStats.totalActiveDpAmount,
+      };
+    });
+
     res.json({
       period: {
         startDate: isAllTime ? 'Semua Waktu' : startDate,
@@ -9559,39 +10063,42 @@ app.get('/api/reports/profit-loss', async (req, res) => {
         isAllTime,
       },
       summary: {
-        completedProceduresCount: completedProcs.length,
-        totalProceduresCount: allProcs.length,
+        completedProceduresCount: mainRes.completedProcs.length,
+        totalProceduresCount: mainRes.scopedProcs.length,
       },
       revenue: {
-        total: totalRevenue,
-        circumcision: packageRevenue,
-        products: addonRevenue,
+        total: mainRes.totalRevenue,
+        circumcision: mainRes.packageRevenue,
+        products: mainRes.addonRevenue,
         other: 0,
       },
+      deferredDpStats: mainRes.deferredDpStats,
       paymentMethods: paymentMethodsSummary,
       paymentMethodStats,
       paymentStatusStats,
       inventoryValuation: {
-        totalProductsCount: allProducts.length,
+        totalProductsCount: scopedProducts.length,
         totalPhysicalStock,
         totalStockAssetValuation,
         totalStockSellPotential,
       },
       cogs: {
-        totalProductHpp: productHppTotal,
-        includedProductHpp: includedHpp,
-        addonProductHpp: addonHpp,
+        totalProductHpp: mainRes.productHppTotal,
+        includedProductHpp: mainRes.includedHpp,
+        addonProductHpp: mainRes.addonHpp,
       },
       expenses: {
-        doctorFees: totalDoctorFee,
-        employeeFees: totalEmployeeFee,
-        salaries: totalSalaries,
-        operatingExpenses: expenseByCategory,
-        totalOperating: totalOperatingExpense,
-        productHpp: productHppTotal,
-        totalBeban,
+        doctorFees: mainRes.totalDoctorFee,
+        employeeFees: mainRes.totalEmployeeFee,
+        salaries: mainRes.totalSalaries,
+        employeeFeesAndSalaries: mainRes.employeeFeesAndSalaries,
+        operatingExpenses: mainRes.expenseByCategory,
+        totalOperating: mainRes.totalOperatingExpense,
+        productHpp: mainRes.productHppTotal,
+        totalBeban: mainRes.totalBeban,
       },
-      netProfit,
+      netProfit: mainRes.netProfit,
+      branchBreakdown,
     });
   } catch (err: any) {
     console.error('Error in profit-loss report:', err);
@@ -9603,8 +10110,9 @@ app.get('/api/reports/profit-loss', async (req, res) => {
 app.get('/api/reports/products', async (req, res) => {
   try {
     const { category, itemType, productId, packageId, startDate, endDate, stockStatus } = req.query;
+    const branchFilter = getBranchFilter(req);
 
-    const allProducts = await db.select().from(products);
+    const allProducts = filterByBranch(await db.select().from(products), branchFilter);
     const allTxnItems = await db.select().from(transactionItems);
     const allBookings = await db.select().from(bookings);
     const allInvoices = await db.select().from(invoices);
@@ -9714,6 +10222,9 @@ app.get('/api/reports/products', async (req, res) => {
     for (const item of allTxnItems) {
       const booking = bookingMap.get(item.bookingId);
       const invoice = item.invoiceId ? invoiceMap.get(item.invoiceId) : undefined;
+      const itemBranch = (item.branchCode || booking?.branchCode || invoice?.branchCode || 'PUSAT').toUpperCase();
+      if (branchFilter !== 'ALL' && itemBranch !== branchFilter.toUpperCase()) continue;
+
       const patient = booking ? patientMap.get(booking.patientId) : undefined;
       const prod = productMap.get(item.productId);
       const pkg = booking?.packageId ? packageMap.get(booking.packageId) : undefined;
@@ -10188,8 +10699,9 @@ app.post('/api/reports/sync', async (req, res) => {
     // 3. Re-verify and synchronize all doctor fee transactions with reports
     const docFeeSyncResult = await syncDoctorFeesWithReports('ALL');
 
-    // 4. Synchronize branch codes across all tables
+    // 4. Synchronize branch codes & financial recognition/periods across all tables
     await syncBranchCodesAcrossTables();
+    await syncFinancialRecognitionAndPeriods();
 
     // 5. Query summary count of transactions
     const totalBookings = (await db.select().from(bookings)).length;

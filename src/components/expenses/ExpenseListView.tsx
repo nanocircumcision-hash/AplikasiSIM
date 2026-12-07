@@ -19,6 +19,7 @@ export const ExpenseListView: React.FC = () => {
   // Form State
   const [expenseCategoryId, setExpenseCategoryId] = useState<number>(expenseCategories[0]?.id || 1);
   const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [accountingPeriod, setAccountingPeriod] = useState(() => new Date().toISOString().slice(0, 7));
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'TRANSFER'>('TRANSFER');
@@ -47,9 +48,11 @@ export const ExpenseListView: React.FC = () => {
   const totalFiltered = filteredExpenses.reduce((acc, curr) => acc + curr.amount, 0);
 
   const handleOpenCreate = () => {
+    const today = new Date().toISOString().split('T')[0];
     setEditingExpense(null);
     setExpenseCategoryId(expenseCategories[0]?.id || 1);
-    setExpenseDate(new Date().toISOString().split('T')[0]);
+    setExpenseDate(today);
+    setAccountingPeriod(today.slice(0, 7));
     setTitle('');
     setAmount(0);
     setPaymentMethod('TRANSFER');
@@ -59,10 +62,12 @@ export const ExpenseListView: React.FC = () => {
   };
 
   const handleOpenEdit = (exp: ExpenseTransaction) => {
+    const expDate = exp.expenseDate || new Date().toISOString().split('T')[0];
     setEditingExpense(exp);
     const catId = exp.expenseCategoryId || (exp as any).categoryId || expenseCategories[0]?.id || 1;
     setExpenseCategoryId(Number(catId));
-    setExpenseDate(exp.expenseDate || new Date().toISOString().split('T')[0]);
+    setExpenseDate(expDate);
+    setAccountingPeriod(exp.accountingPeriod || expDate.slice(0, 7));
     setTitle(exp.title || exp.description || '');
     setAmount(Number(exp.amount) || 0);
     setPaymentMethod(exp.paymentMethod === 'CASH' ? 'CASH' : 'TRANSFER');
@@ -92,6 +97,7 @@ export const ExpenseListView: React.FC = () => {
           categoryId: Number(expenseCategoryId),
           categoryName: cat?.name || 'Operasional',
           expenseDate,
+          accountingPeriod: accountingPeriod || expenseDate.slice(0, 7),
           title: title.trim(),
           description: title.trim(),
           amount: Number(amount),
@@ -109,6 +115,7 @@ export const ExpenseListView: React.FC = () => {
           categoryId: Number(expenseCategoryId),
           categoryName: cat?.name || 'Operasional',
           expenseDate,
+          accountingPeriod: accountingPeriod || expenseDate.slice(0, 7),
           title: title.trim(),
           description: title.trim(),
           amount: Number(amount),
@@ -230,6 +237,11 @@ export const ExpenseListView: React.FC = () => {
                     <td className="py-3.5 px-4">
                       <div className="font-mono font-black text-slate-900 text-xs">{exp.transactionNumber}</div>
                       <div className="text-xs text-slate-400 mt-0.5">{exp.expenseDate}</div>
+                      {exp.accountingPeriod && (
+                        <div className="text-[10px] font-bold text-sky-700 mt-0.5">
+                          Periode P&L: {exp.accountingPeriod}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3.5 px-4">
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-50 text-rose-700 border border-rose-100 uppercase">
@@ -322,17 +334,38 @@ export const ExpenseListView: React.FC = () => {
                 </select>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-black text-slate-600 uppercase mb-1">
-                  Tanggal Pengeluaran:
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={expenseDate}
-                  onChange={(e) => setExpenseDate(e.target.value)}
-                  className="w-full py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-black text-slate-600 uppercase mb-1">
+                    Tanggal Pengeluaran:
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={expenseDate}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      const prevDefault = expenseDate.slice(0, 7);
+                      setExpenseDate(nextDate);
+                      if (!accountingPeriod || accountingPeriod === prevDefault) {
+                        setAccountingPeriod(nextDate.slice(0, 7));
+                      }
+                    }}
+                    className="w-full py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-black text-slate-600 uppercase mb-1">
+                    Periode Laba Rugi:
+                  </label>
+                  <input
+                    type="month"
+                    required
+                    value={accountingPeriod}
+                    onChange={(e) => setAccountingPeriod(e.target.value)}
+                    className="w-full py-2 px-3 bg-sky-50 border border-sky-200 rounded-xl text-xs font-bold text-sky-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
               </div>
 
               <div>

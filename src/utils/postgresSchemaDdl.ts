@@ -189,6 +189,9 @@ CREATE TABLE IF NOT EXISTS public.bookings (
     closing_staff_name TEXT,
     notes TEXT,
     status TEXT NOT NULL DEFAULT 'BOOKED',
+    branch_code TEXT DEFAULT 'PUSAT',
+    revenue_recognized_at TIMESTAMP WITHOUT TIME ZONE,
+    revenue_period_month TEXT,
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -325,6 +328,10 @@ CREATE TABLE IF NOT EXISTS public.payments (
     cashier_staff_id INTEGER,
     cashier_staff_name TEXT,
     notes TEXT,
+    branch_code TEXT DEFAULT 'PUSAT',
+    recognition_status TEXT NOT NULL DEFAULT 'DEFERRED',
+    recognized_period_month TEXT,
+    procedure_id INTEGER REFERENCES public.circumcision_procedures(id),
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -385,6 +392,7 @@ CREATE TABLE IF NOT EXISTS public.expense_transactions (
     transaction_number TEXT UNIQUE,
     expense_number TEXT,
     expense_date TEXT NOT NULL,
+    accounting_period TEXT,
     category_id INTEGER REFERENCES public.expense_categories(id) ON DELETE CASCADE,
     category_name TEXT NOT NULL DEFAULT 'Operasional',
     title TEXT,
@@ -523,6 +531,8 @@ CREATE TABLE IF NOT EXISTS public.transaction_items (
     total_amount INTEGER NOT NULL DEFAULT 0,
     is_stock_deducted BOOLEAN NOT NULL DEFAULT false,
     deducted_at TIMESTAMP WITHOUT TIME ZONE,
+    branch_code TEXT DEFAULT 'PUSAT',
+    transaction_date TEXT,
     notes TEXT,
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -646,6 +656,20 @@ BEGIN
         ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS payment_time TEXT DEFAULT TO_CHAR(CURRENT_TIMESTAMP, 'HH24:MI:SS');
         ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS payment_type TEXT NOT NULL DEFAULT 'CASH';
         ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS received_by TEXT;
+        ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS recognition_status TEXT NOT NULL DEFAULT 'DEFERRED';
+        ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS recognized_period_month TEXT;
+        ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS procedure_id INTEGER REFERENCES public.circumcision_procedures(id);
+    END IF;
+
+    -- bookings
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='bookings') THEN
+        ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS revenue_recognized_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE public.bookings ADD COLUMN IF NOT EXISTS revenue_period_month TEXT;
+    END IF;
+
+    -- expense_transactions
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='expense_transactions') THEN
+        ALTER TABLE public.expense_transactions ADD COLUMN IF NOT EXISTS accounting_period TEXT;
     END IF;
 
     -- products
@@ -670,6 +694,8 @@ BEGIN
         ALTER TABLE public.transaction_items ADD COLUMN IF NOT EXISTS total_amount INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE public.transaction_items ADD COLUMN IF NOT EXISTS is_stock_deducted BOOLEAN NOT NULL DEFAULT false;
         ALTER TABLE public.transaction_items ADD COLUMN IF NOT EXISTS deducted_at TIMESTAMP WITHOUT TIME ZONE;
+        ALTER TABLE public.transaction_items ADD COLUMN IF NOT EXISTS branch_code TEXT DEFAULT 'PUSAT';
+        ALTER TABLE public.transaction_items ADD COLUMN IF NOT EXISTS transaction_date TEXT;
         ALTER TABLE public.transaction_items ADD COLUMN IF NOT EXISTS notes TEXT;
     END IF;
 
@@ -693,6 +719,9 @@ CREATE INDEX IF NOT EXISTS idx_bookings_status ON public.bookings(status);
 CREATE INDEX IF NOT EXISTS idx_procedures_date ON public.circumcision_procedures(procedure_date);
 CREATE INDEX IF NOT EXISTS idx_invoices_booking ON public.invoices(booking_id);
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON public.payments(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_payments_recognition ON public.payments(recognition_status, recognized_period_month);
+CREATE INDEX IF NOT EXISTS idx_expenses_period ON public.expense_transactions(accounting_period);
+CREATE INDEX IF NOT EXISTS idx_txn_items_branch_date ON public.transaction_items(branch_code, transaction_date);
 CREATE INDEX IF NOT EXISTS idx_products_sku ON public.products(sku);
 CREATE INDEX IF NOT EXISTS idx_employees_code ON public.employees(employee_code);
 CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON public.audit_logs(timestamp);

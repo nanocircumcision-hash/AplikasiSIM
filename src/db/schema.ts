@@ -198,6 +198,8 @@ export const bookings = pgTable('bookings', {
   branchCode: text('branch_code').default('PUSAT'), // 'PUSAT' | 'CABANG-01' | 'CABANG-02'
   notes: text('notes'),
   status: text('status').notNull().default('BOOKED'), // BOOKED | DP_PAID | CONFIRMED | ARRIVED | IN_PROGRESS | COMPLETED | RESCHEDULED | CANCELLED | NO_SHOW
+  revenueRecognizedAt: timestamp('revenue_recognized_at'),
+  revenuePeriodMonth: text('revenue_period_month'), // YYYY-MM saat tindakan selesai & omzet diakui
   createdAt: timestamp('created_at').defaultNow(),
 });
 
@@ -318,6 +320,9 @@ export const payments = pgTable('payments', {
   notes: text('notes'),
   receivedBy: text('received_by').notNull().default('Staff Kasir'),
   branchCode: text('branch_code').default('PUSAT'),
+  recognitionStatus: text('recognition_status').notNull().default('DEFERRED'), // 'DEFERRED' | 'RECOGNIZED' | 'REFUNDED'
+  recognizedPeriodMonth: text('recognized_period_month'), // YYYY-MM bulan omzet diakui (saat sunat selesai)
+  procedureId: integer('procedure_id').references(() => circumcisionProcedures.id),
   createdAt: timestamp('created_at').defaultNow(),
 });
 
@@ -360,6 +365,7 @@ export const expenseTransactions = pgTable('expense_transactions', {
   id: serial('id').primaryKey(),
   transactionNumber: text('transaction_number').notNull().unique(), // EXP-20260903-0001
   expenseDate: text('expense_date').notNull(),
+  accountingPeriod: text('accounting_period'), // YYYY-MM periode laporan laba rugi
   categoryId: integer('category_id').references(() => expenseCategories.id),
   categoryName: text('category_name').notNull(),
   description: text('description').notNull(),
@@ -481,6 +487,8 @@ export const transactionItems = pgTable('transaction_items', {
   totalAmount: integer('total_amount').notNull().default(0), // (quantity * sellPriceSnapshot) - discountAmount (0 if INCLUDED)
   isStockDeducted: boolean('is_stock_deducted').notNull().default(false),
   deductedAt: timestamp('deducted_at'),
+  branchCode: text('branch_code').default('PUSAT'),
+  transactionDate: text('transaction_date'), // YYYY-MM-DD
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
 });

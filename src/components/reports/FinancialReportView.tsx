@@ -13,6 +13,24 @@ import { downloadElementAsPdf } from '../../utils/pdfHelper';
 import { downloadCsv, CsvCell } from '../../utils/csvHelper';
 import { canViewRevenueAndProfit } from '../../utils/permissionUtils';
 
+interface BranchBreakdownItem {
+  branchCode: string;
+  branchName: string;
+  completedProceduresCount: number;
+  revenue: number;
+  packageRevenue: number;
+  addonRevenue: number;
+  doctorFees: number;
+  employeeFeesAndSalaries: number;
+  operatingExpenses: number;
+  addonHpp: number;
+  totalExpenses: number;
+  netProfit: number;
+  deferredDpAmount: number;
+  deferredDpPatients: number;
+  totalActiveDpAmount?: number;
+}
+
 interface ProfitLossResponse {
   period: {
     startDate: string;
@@ -28,6 +46,14 @@ interface ProfitLossResponse {
     circumcision: number;
     products: number;
     other: number;
+  };
+  deferredDpStats?: {
+    dpAmount: number;
+    dpPatients: number;
+    dpBookings: number;
+    totalActiveDpAmount?: number;
+    totalActiveDpPatients?: number;
+    totalActiveDpBookings?: number;
   };
   paymentMethods?: {
     cash: number;
@@ -71,12 +97,14 @@ interface ProfitLossResponse {
     doctorFees: number;
     employeeFees: number;
     salaries: number;
+    employeeFeesAndSalaries?: number;
     operatingExpenses: Record<string, number>;
     totalOperating: number;
     productHpp: number;
     totalBeban: number;
   };
   netProfit: number;
+  branchBreakdown?: BranchBreakdownItem[];
 }
 
 interface ProcedureReportItem {
@@ -126,20 +154,30 @@ export const FinancialReportView: React.FC = () => {
   } = useClinic();
 
   const todayStr = new Date().toISOString().split('T')[0];
-  // Default to 'ALL' (Semua Waktu - Kumulatif) so existing data is immediately shown and never blank!
-  const [filterMode, setFilterMode] = useState<PeriodFilterMode>('ALL');
+  const currentYear = new Date().getFullYear();
+  const currentMonth = new Date().getMonth() + 1; // 1-12
+
+  // Helper to calculate start & end date for a given month & year
+  const calcMonthRange = (year: number, month: number) => {
+    const start = `${year}-${String(month).padStart(2, '0')}-01`;
+    const lastDay = new Date(year, month, 0).getDate();
+    const end = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    return { start, end };
+  };
+  const initialMonthRange = calcMonthRange(currentYear, currentMonth);
+
+  // Default to 'MONTH' (Bulan Berjalan) so monthly P&L and branch comparison load accurately
+  const [filterMode, setFilterMode] = useState<PeriodFilterMode>('MONTH');
   const [activeTab, setActiveTab] = useState<ReportTab>('FINANCIAL');
-  // Default to 'ALL' (Konsolidasi Seluruh Cabang) so all financial transactions appear across branches
+  // Default to 'ALL' (Konsolidasi Seluruh Cabang) so all financial transactions & branch breakdown appear
   const [selectedBranch, setSelectedBranch] = useState<string>('ALL');
   const [syncStatusBanner, setSyncStatusBanner] = useState<string | null>(null);
   
-  // Date states
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
+  // Date states (initialized to current month range)
+  const [startDate, setStartDate] = useState<string>(initialMonthRange.start);
+  const [endDate, setEndDate] = useState<string>(initialMonthRange.end);
 
   // Month & Year states for monthly report
-  const currentYear = new Date().getFullYear();
-  const currentMonth = new Date().getMonth() + 1; // 1-12
   const [selectedMonth, setSelectedMonth] = useState<number>(currentMonth);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
@@ -338,12 +376,13 @@ export const FinancialReportView: React.FC = () => {
   const totalRev = reportData?.revenue?.total ?? 0;
   const circumcisionRev = reportData?.revenue?.circumcision ?? 0;
   const productsRev = reportData?.revenue?.products ?? 0;
-  const cogsHpp = reportData?.cogs?.totalProductHpp ?? 0;
+  const addonHpp = reportData?.cogs?.addonProductHpp ?? reportData?.cogs?.totalProductHpp ?? 0;
   const doctorFees = reportData?.expenses?.doctorFees ?? 0;
   const employeeFees = reportData?.expenses?.employeeFees ?? 0;
   const salaries = reportData?.expenses?.salaries ?? 0;
+  const employeeFeesAndSalaries = reportData?.expenses?.employeeFeesAndSalaries ?? (employeeFees + salaries);
   const totalOperating = reportData?.expenses?.totalOperating ?? 0;
-  const totalBeban = reportData?.expenses?.totalBeban ?? (totalOperating + cogsHpp + doctorFees + employeeFees + salaries);
+  const totalBeban = reportData?.expenses?.totalBeban ?? (totalOperating + addonHpp + doctorFees + employeeFeesAndSalaries);
   const netProfit = reportData?.netProfit ?? (totalRev - totalBeban);
 
   // Stock inventory valuation numbers
@@ -355,6 +394,8 @@ export const FinancialReportView: React.FC = () => {
   const paymentMethods = reportData?.paymentMethods;
   const paymentMethodStats = reportData?.paymentMethodStats;
   const paymentStatusStats = reportData?.paymentStatusStats;
+  const deferredDpStats = reportData?.deferredDpStats;
+  const branchBreakdown = reportData?.branchBreakdown ?? [];
 
   // Formatted period title
   const getPeriodLabel = () => {
@@ -529,28 +570,42 @@ export const FinancialReportView: React.FC = () => {
         rows.push([]);
       }
 
-      rows.push(['2. HARGA POKOK PENJUALAN (HPP LOGISTIK)', 'NOMINAL (RP)']);
-      rows.push(['HPP Paket Include Khitan', maskVal(reportData?.cogs?.includedProductHpp || 0)]);
-      rows.push(['HPP Produk / Obat Tambahan Add-on', maskVal(reportData?.cogs?.addonProductHpp || 0)]);
-      rows.push(['TOTAL BEBAN HPP ALKES & OBAT', maskVal(cogsHpp)]);
-      rows.push([]);
-
-      rows.push(['3. BEBAN JASA MEDIS, GAJI & OPERASIONAL', 'NOMINAL (RP)']);
-      rows.push(['Komisi / Fee Dokter Khitan', maskVal(doctorFees)]);
-      rows.push(['Fee Karyawan / Asisten Medis Khitan', maskVal(employeeFees)]);
-      rows.push(['Gaji Pokok & Payroll Karyawan', maskVal(salaries)]);
-      rows.push(['Total Beban Operasional Klinik', maskVal(totalOperating)]);
+      rows.push(['2. PENGELUARAN / BEBAN OPERASIONAL & SDM', 'NOMINAL (RP)']);
+      rows.push(['1) Komisi / Fee Dokter Khitan', maskVal(doctorFees)]);
+      rows.push(['2) Fee Karyawan/Asisten Medis & Gaji Payroll SDM', maskVal(employeeFeesAndSalaries)]);
+      rows.push(['   - Fee Asisten Medis', maskVal(employeeFees)]);
+      rows.push(['   - Gaji Pokok & Payroll SDM', maskVal(salaries)]);
+      rows.push(['3) Beban Operasional Klinik (Sewa, Listrik, Konsumsi, ATK)', maskVal(totalOperating)]);
       Object.entries(operatingExpensesMap).forEach(([category, amount]) => {
-        rows.push([`  - Operasional: ${category}`, maskVal(Number(amount || 0))]);
+        rows.push([`   - ${category}`, maskVal(Number(amount || 0))]);
       });
-      rows.push(['TOTAL BEBAN MEDIS, GAJI & OPERASIONAL', maskVal(doctorFees + employeeFees + salaries + totalOperating)]);
-      rows.push(['TOTAL SELURUH BEBAN & HPP', maskVal(totalBeban)]);
+      if (addonHpp > 0) {
+        rows.push(['4) Harga Pokok Produk Tambahan (Add-on Luar Paket)', maskVal(addonHpp)]);
+      }
+      rows.push(['TOTAL PENGELUARAN / BEBAN', maskVal(totalBeban)]);
       rows.push([]);
 
-      rows.push(['4. LABA BERSIH & VALUASI ASET STOK', 'NILAI']);
+      if (branchBreakdown.length > 0) {
+        rows.push(['RINGKASAN LABA BERSIH PER CABANG', 'TINDAKAN SELESAI', 'OMZET (RP)', 'TOTAL BEBAN (RP)', 'DP DITAHAN (RP)', 'LABA BERSIH (RP)']);
+        branchBreakdown.forEach((br) => {
+          rows.push([
+            `${br.branchName} (${br.branchCode})`,
+            br.completedProceduresCount,
+            maskVal(br.revenue),
+            maskVal(br.totalExpenses),
+            maskVal(br.deferredDpAmount),
+            maskVal(br.netProfit),
+          ]);
+        });
+        rows.push([]);
+      }
+
+      rows.push(['3. LABA BERSIH & KAS TITIPAN DP DITAHAN', 'NILAI']);
       rows.push(['LABA BERSIH OPERASIONAL KLINIK (RP)', maskVal(netProfit)]);
       rows.push(['Margin Laba Bersih (%)', marginPct]);
       rows.push(['Tindakan Khitan Selesai', reportData?.summary?.completedProceduresCount ?? 0]);
+      rows.push(['Kas Titipan / DP Ditahan Periode Ini (Belum Sunat) (Rp)', maskVal(deferredDpStats?.dpAmount ?? 0)]);
+      rows.push(['Total Saldo DP Ditahan Aktif (Rp)', maskVal(deferredDpStats?.totalActiveDpAmount ?? 0)]);
       rows.push(['Total Jumlah SKU Produk', totalProductsCount]);
       rows.push(['Total Fisik Unit Stok Saat Ini', totalPhysicalUnits]);
       rows.push(['Valuasi Aset Modal Stok Saat Ini (Rp)', maskVal(totalStockAsset)]);
@@ -1050,7 +1105,7 @@ export const FinancialReportView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-black uppercase text-slate-500">Penerimaan Kas Pasien (Omzet)</span>
+                <span className="text-xs font-black uppercase text-slate-500">Omzet (Tindakan Selesai)</span>
                 <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
                   <TrendingUp className="w-4 h-4" />
                 </div>
@@ -1059,37 +1114,39 @@ export const FinancialReportView: React.FC = () => {
                 {formatRupiah(totalRev)}
               </div>
               <p className="text-[11px] text-slate-400 font-medium mt-1">
-                {canSeeFinancials ? `Paket: ${formatRupiah(circumcisionRev)} • Add-on: ${formatRupiah(productsRev)}` : 'Hanya dapat dilihat Owner'}
+                {canSeeFinancials ? `Paket: ${formatRupiah(circumcisionRev)}${productsRev > 0 ? ` • Add-on: ${formatRupiah(productsRev)}` : ''}` : 'Hanya dapat dilihat Owner'}
               </p>
             </div>
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-black uppercase text-slate-500">Beban Operasional & HPP</span>
-                <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
-                  <TrendingDown className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="text-xl font-black font-mono text-rose-600 mt-2">
-                {formatRupiah(totalOperating + cogsHpp)}
-              </div>
-              <p className="text-[11px] text-slate-400 font-medium mt-1">
-                {canSeeFinancials ? `HPP: ${formatRupiah(cogsHpp)} • Operasional: ${formatRupiah(totalOperating)}` : 'Beban logistik & operasional'}
-              </p>
-            </div>
-
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black uppercase text-slate-500">Fee Dokter & Nakes</span>
+                <span className="text-xs font-black uppercase text-slate-500">Fee Dokter &amp; Gaji SDM</span>
                 <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
                   <Stethoscope className="w-4 h-4" />
                 </div>
               </div>
               <div className="text-xl font-black font-mono text-amber-700 mt-2">
-                {formatRupiah(doctorFees + employeeFees + salaries)}
+                {formatRupiah(doctorFees + employeeFeesAndSalaries)}
               </div>
               <p className="text-[11px] text-slate-400 font-medium mt-1">
-                {canSeeFinancials ? `Dokter: ${formatRupiah(doctorFees)} • Asisten: ${formatRupiah(employeeFees)}` : 'Jasa medis terhubung'}
+                {canSeeFinancials ? `Dokter: ${formatRupiah(doctorFees)} • SDM: ${formatRupiah(employeeFeesAndSalaries)}` : 'Jasa medis & gaji terhubung'}
+              </p>
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black uppercase text-slate-500">Beban Operasional Klinik</span>
+                <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
+                  <TrendingDown className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-xl font-black font-mono text-rose-600 mt-2">
+                {formatRupiah(totalOperating + addonHpp)}
+              </div>
+              <p className="text-[11px] text-slate-400 font-medium mt-1">
+                {canSeeFinancials
+                  ? (addonHpp > 0 ? `Operasional: ${formatRupiah(totalOperating)} • Add-on HPP: ${formatRupiah(addonHpp)}` : 'Sewa, listrik, konsumsi & ATK')
+                  : 'Beban operasional bulan terpilih'}
               </p>
             </div>
 
@@ -1104,22 +1161,108 @@ export const FinancialReportView: React.FC = () => {
                 {formatRupiah(netProfit)}
               </div>
               <p className="text-[11px] text-slate-400 font-medium mt-1">
-                {canSeeFinancials && totalRev > 0 ? `Margin: ${Math.round((netProfit / totalRev) * 100)}% dari Omzet` : 'Laba bersih klinis'}
+                {canSeeFinancials && totalRev > 0
+                  ? `Margin ${Math.round((netProfit / totalRev) * 100)}% • ${reportData?.summary?.completedProceduresCount ?? 0} tindakan selesai`
+                  : `${reportData?.summary?.completedProceduresCount ?? 0} tindakan selesai`}
               </p>
             </div>
           </div>
 
-          {/* Formal Laba Rugi P&L Card */}
+          {/* Per-Branch Net Profit Breakdown (Laba Bersih per Cabang) */}
+          {branchBreakdown.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <div>
+                  <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Building className="w-4 h-4 text-emerald-600" />
+                    Laba Bersih per Cabang ({getPeriodLabel()})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Rincian omzet tindakan selesai, total beban (fee, gaji, operasional), dan laba bersih tiap cabang. Klik cabang untuk memfilter laporan.
+                  </p>
+                </div>
+                {selectedBranch !== 'ALL' && branchBreakdown.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBranch('ALL')}
+                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 no-print"
+                  >
+                    Tampilkan Semua Cabang
+                  </button>
+                )}
+              </div>
+
+              <div className={`grid grid-cols-1 ${branchBreakdown.length >= 3 ? 'md:grid-cols-3' : branchBreakdown.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-1'} gap-3`}>
+                {branchBreakdown.map((br) => {
+                  const isActiveBranchCard = selectedBranch === br.branchCode;
+                  return (
+                    <button
+                      key={br.branchCode}
+                      type="button"
+                      onClick={() => setSelectedBranch(isActiveBranchCard ? 'ALL' : br.branchCode)}
+                      className={`text-left p-4 rounded-xl border-2 transition-all cursor-pointer ${
+                        isActiveBranchCard
+                          ? 'bg-emerald-50/50 border-emerald-500 shadow-xs'
+                          : 'bg-slate-50/60 hover:bg-white border-slate-200 hover:border-sky-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-black text-slate-900 uppercase tracking-tight">
+                            {br.branchName}
+                          </div>
+                          <span className="text-[10px] font-mono font-bold text-slate-500">
+                            {br.branchCode} • {br.completedProceduresCount} tindakan selesai
+                          </span>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase whitespace-nowrap shrink-0 ${
+                          br.netProfit >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'
+                        }`}>
+                          {br.netProfit >= 0 ? 'Surplus' : 'Defisit'}
+                        </span>
+                      </div>
+
+                      <div className="mt-3 space-y-1 text-xs">
+                        <div className="flex justify-between text-slate-600">
+                          <span>Omzet Selesai:</span>
+                          <span className="font-mono font-bold text-emerald-700">{formatRupiah(br.revenue)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Total Beban:</span>
+                          <span className="font-mono font-bold text-rose-600">- {formatRupiah(br.totalExpenses)}</span>
+                        </div>
+                        {br.deferredDpAmount > 0 && (
+                          <div className="flex justify-between text-amber-700 text-[11px]">
+                            <span>DP Ditahan ({br.deferredDpPatients} pasien):</span>
+                            <span className="font-mono font-bold">{formatRupiah(br.deferredDpAmount)}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="mt-2.5 pt-2 border-t border-slate-200 flex items-center justify-between">
+                        <span className="text-[11px] font-black text-slate-700 uppercase">Laba Bersih</span>
+                        <span className={`text-sm font-black font-mono ${br.netProfit >= 0 ? 'text-slate-900' : 'text-rose-600'}`}>
+                          {formatRupiah(br.netProfit)}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Formal Laba Rugi P&L Card (Struktur Sederhana & Akurat) */}
           <div className="bg-white rounded-2xl border-2 border-slate-900 shadow-sm p-6 sm:p-8">
             <div className="text-center pb-5 border-b-2 border-slate-900">
               <div className="text-xs font-mono font-black text-sky-700 uppercase tracking-widest">
-                {settings.clinicName || 'NANO CIRCUMCISION CLINIC'}
+                {settings.clinicName || 'NANO CIRCUMCISION CLINIC'} • {getSelectedBranchLabel()}
               </div>
               <h2 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight mt-1">
                 LAPORAN LABA RUGI OPERASIONAL
               </h2>
               <p className="text-xs text-slate-600 font-bold mt-0.5">
-                Periode: {getPeriodLabel()} • Rekonsiliasi Transaksi Kas & Prosedur Medis
+                Periode: {getPeriodLabel()} • Omzet diakui saat tindakan sunat selesai
               </p>
             </div>
 
@@ -1127,16 +1270,16 @@ export const FinancialReportView: React.FC = () => {
               {/* 1. Penerimaan */}
               <div className="space-y-2">
                 <div className="flex justify-between font-black text-slate-900 uppercase text-xs tracking-wider pb-1 border-b border-slate-200">
-                  <span>1. Penerimaan / Omzet Kas Masuk (Revenue)</span>
+                  <span>1. Penerimaan / Omzet (Tindakan Selesai Sunat)</span>
                   <span>Nominal (Rp)</span>
                 </div>
                 <div className="flex justify-between text-slate-700 pl-4">
-                  <span>• Pelunasan & Kas Masuk Paket Khitan</span>
+                  <span>• Pelunasan &amp; Kas Masuk Paket Khitan</span>
                   <span className="font-mono font-bold text-slate-900">{formatRupiah(circumcisionRev)}</span>
                 </div>
                 {productsRev > 0 && (
                   <div className="flex justify-between text-sky-800 pl-4">
-                    <span>• Penjualan Produk & Obat Tambahan (Add-on)</span>
+                    <span>• Penjualan Produk &amp; Obat Tambahan (Add-on Luar Paket)</span>
                     <span className="font-mono font-bold text-sky-700">+ {formatRupiah(productsRev)}</span>
                   </div>
                 )}
@@ -1146,11 +1289,11 @@ export const FinancialReportView: React.FC = () => {
                   <div className="pl-5 pr-3 py-2.5 my-1.5 bg-slate-50 rounded-xl border border-slate-200/80 text-xs text-slate-600 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200/70">
                       <span className="font-bold text-slate-800 text-[11px] uppercase tracking-wider">
-                        Rincian Jalur Penerimaan Kasir:
+                        Rincian Jalur Penerimaan (Tindakan Selesai):
                       </span>
                       {paymentMethodStats && (
                         <span className="text-[11px] font-bold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
-                          Total: {paymentMethodStats.totalPatients} orang ({paymentMethodStats.totalTransactions} trx)
+                          Total: {paymentMethodStats.totalPatients} pasien ({paymentMethodStats.totalTransactions} trx)
                         </span>
                       )}
                     </div>
@@ -1183,110 +1326,103 @@ export const FinancialReportView: React.FC = () => {
                           </div>
                         ))}
                     </div>
-
-                    {paymentStatusStats && (
-                      <div className="pt-2 mt-1.5 border-t border-slate-200/80 space-y-1.5">
-                        <div className="font-bold text-slate-700 text-[10.5px] uppercase tracking-wider">
-                          Status Pembayaran Pasien:
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
-                            Lunas: {paymentStatusStats.paidPatients} orang
-                          </span>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold">
-                            DP / Sebagian: {paymentStatusStats.partialPatients} orang
-                          </span>
-                          {paymentStatusStats.unpaidPatients > 0 && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold">
-                              Belum Lunas: {paymentStatusStats.unpaidPatients} orang
-                            </span>
-                          )}
-                        </div>
-                        {(paymentStatusStats.dpPatients > 0 || paymentStatusStats.fullPayPatients > 0 || paymentStatusStats.partialPayPatients > 0) && (
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-slate-500">
-                            {paymentStatusStats.fullPayPatients > 0 && (
-                              <span>• Pelunasan Kasir: <strong className="text-slate-700">{paymentStatusStats.fullPayPatients} orang</strong></span>
-                            )}
-                            {paymentStatusStats.dpPatients > 0 && (
-                              <span>• Pembayaran DP: <strong className="text-slate-700">{paymentStatusStats.dpPatients} orang</strong></span>
-                            )}
-                            {paymentStatusStats.partialPayPatients > 0 && (
-                              <span>• Cicilan / Bertahap: <strong className="text-slate-700">{paymentStatusStats.partialPayPatients} orang</strong></span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </div>
                 )}
 
                 <div className="flex justify-between font-black text-emerald-700 pt-2 border-t border-slate-200">
-                  <span>TOTAL OMZET KAS MASUK</span>
+                  <span>TOTAL OMZET DIAKUI</span>
                   <span className="font-mono">{formatRupiah(totalRev)}</span>
                 </div>
               </div>
 
-              {/* 2. HPP */}
+              {/* 2. Pengeluaran / Beban (3 Pos Utama + Add-on Luar Paket jika ada) */}
               <div className="space-y-2 pt-2">
                 <div className="flex justify-between font-black text-slate-900 uppercase text-xs tracking-wider pb-1 border-b border-slate-200">
-                  <span>2. Harga Pokok Penjualan (HPP Logistik Alkes & Obat)</span>
+                  <span>2. Pengeluaran / Beban Operasional &amp; SDM</span>
                   <span>Nominal (Rp)</span>
                 </div>
+
                 <div className="flex justify-between text-slate-700 pl-4">
-                  <span>• HPP Paket Include Khitan (Celana Sunat & Obat)</span>
-                  <span className="font-mono text-slate-800">{formatRupiah(reportData?.cogs?.includedProductHpp || 0)}</span>
+                  <span>• 1. Fee Dokter Khitan</span>
+                  <span className="font-mono font-semibold text-slate-900">{formatRupiah(doctorFees)}</span>
                 </div>
-                {(reportData?.cogs?.addonProductHpp || 0) > 0 && (
+
+                <div className="pl-4 space-y-1">
+                  <div className="flex justify-between text-slate-700">
+                    <span>• 2. Fee Karyawan / Asisten Medis &amp; Gaji Pokok SDM</span>
+                    <span className="font-mono font-semibold text-slate-900">{formatRupiah(employeeFeesAndSalaries)}</span>
+                  </div>
+                  {(employeeFees > 0 || salaries > 0) && (
+                    <div className="flex flex-wrap justify-between gap-2 pl-4 text-[11px] text-slate-500">
+                      <span>Fee Asisten Medis: {formatRupiah(employeeFees)} • Gaji &amp; Payroll SDM: {formatRupiah(salaries)}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pl-4 space-y-1">
+                  <div className="flex justify-between text-slate-700">
+                    <span>• 3. Beban Operasional Klinik (Sewa, Listrik, Konsumsi, ATK)</span>
+                    <span className="font-mono font-semibold text-slate-900">{formatRupiah(totalOperating)}</span>
+                  </div>
+                  {Object.keys(operatingExpensesMap).length > 0 && (
+                    <div className="pl-4 space-y-0.5 text-[11px] text-slate-500">
+                      {Object.entries(operatingExpensesMap).map(([cat, amt]) => (
+                        <div key={cat} className="flex justify-between">
+                          <span>- {cat}</span>
+                          <span className="font-mono">{formatRupiah(Number(amt || 0))}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {addonHpp > 0 && (
                   <div className="flex justify-between text-slate-700 pl-4">
-                    <span>• HPP Produk / Obat Tambahan Add-on</span>
-                    <span className="font-mono text-slate-800">{formatRupiah(reportData?.cogs?.addonProductHpp || 0)}</span>
+                    <span>• 4. Harga Pokok Produk Tambahan (Add-on Luar Paket)</span>
+                    <span className="font-mono font-semibold text-slate-900">{formatRupiah(addonHpp)}</span>
                   </div>
                 )}
-                <div className="flex justify-between font-black text-rose-700 pt-1 border-t border-slate-200">
-                  <span>TOTAL BEBAN HPP ALKES & OBAT</span>
-                  <span className="font-mono">{formatRupiah(cogsHpp)}</span>
+
+                <div className="flex justify-between font-black text-rose-700 pt-2 border-t border-slate-200">
+                  <span>TOTAL PENGELUARAN / BEBAN</span>
+                  <span className="font-mono">{formatRupiah(totalBeban)}</span>
                 </div>
               </div>
 
-              {/* 3. Beban Jasa Medis & Operasional */}
-              <div className="space-y-2 pt-2">
-                <div className="flex justify-between font-black text-slate-900 uppercase text-xs tracking-wider pb-1 border-b border-slate-200">
-                  <span>3. Beban Jasa Medis, Gaji & Operasional</span>
-                  <span>Nominal (Rp)</span>
-                </div>
-                <div className="flex justify-between text-slate-700 pl-4">
-                  <span>• Komisi / Fee Dokter Khitan</span>
-                  <span className="font-mono text-slate-800">{formatRupiah(doctorFees)}</span>
-                </div>
-                <div className="flex justify-between text-slate-700 pl-4">
-                  <span>• Fee Karyawan / Asisten Medis Khitan</span>
-                  <span className="font-mono text-slate-800">{formatRupiah(employeeFees)}</span>
-                </div>
-                {salaries > 0 && (
-                  <div className="flex justify-between text-slate-700 pl-4">
-                    <span>• Gaji Pokok & Payroll Karyawan</span>
-                    <span className="font-mono text-slate-800">{formatRupiah(salaries)}</span>
-                  </div>
-                )}
-                {totalOperating > 0 && (
-                  <div className="flex justify-between text-slate-700 pl-4">
-                    <span>• Beban Operasional Klinik (Sewa, Listrik, Konsumsi, ATK)</span>
-                    <span className="font-mono text-slate-800">{formatRupiah(totalOperating)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between font-black text-rose-700 pt-1 border-t border-slate-200">
-                  <span>TOTAL BEBAN MEDIS & OPERASIONAL</span>
-                  <span className="font-mono">{formatRupiah(doctorFees + employeeFees + salaries + totalOperating)}</span>
-                </div>
-              </div>
-
-              {/* 4. Laba Bersih */}
+              {/* 3. Laba Bersih */}
               <div className="bg-slate-900 text-white p-4 rounded-xl flex justify-between items-center text-base font-black">
-                <span className="uppercase tracking-wider">LABA BERSIH OPERASIONAL KLINIK</span>
+                <span className="uppercase tracking-wider">LABA BERSIH OPERASIONAL ({getSelectedBranchLabel()})</span>
                 <span className={`font-mono text-lg ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                   {formatRupiah(netProfit)}
                 </span>
               </div>
+
+              {/* Info Box: DP Ditahan / Kas Titipan (Tidak Masuk Omzet Sebelum Tindakan Selesai) */}
+              {deferredDpStats && ((deferredDpStats.dpAmount || 0) > 0 || (deferredDpStats.totalActiveDpAmount || 0) > 0) && (
+                <div className="p-3.5 rounded-xl bg-amber-50/90 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-start gap-2.5">
+                    <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-black uppercase text-[11px] tracking-wider text-amber-900">
+                        Kas Titipan / DP Ditahan (Pasien Belum Sunat)
+                      </div>
+                      <p className="text-[11px] text-amber-800 mt-0.5">
+                        Pembayaran DP/cicilan sebelum tindakan sunat selesai ditahan dan <strong>tidak dihitung dalam Omzet maupun Laba Bersih</strong> sampai status tindakan menjadi Selesai.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono font-black text-sm text-amber-900">
+                      {formatRupiah(deferredDpStats.dpAmount > 0 ? deferredDpStats.dpAmount : (deferredDpStats.totalActiveDpAmount || 0))}
+                    </div>
+                    <div className="text-[10.5px] font-bold text-amber-700">
+                      {deferredDpStats.dpAmount > 0
+                        ? `${deferredDpStats.dpPatients} pasien pada periode ini`
+                        : `${deferredDpStats.totalActiveDpPatients || 0} pasien menunggu tindakan`}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

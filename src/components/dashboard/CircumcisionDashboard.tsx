@@ -4,7 +4,8 @@ import {
   Users, CheckCircle2, Calendar, Stethoscope, Clock, 
   ArrowRight, UserCheck, AlertTriangle, Package, Boxes, 
   ChevronLeft, ChevronRight, Search, Filter, Sparkles,
-  ExternalLink, Plus, ShieldCheck, Activity, Eye, Award
+  ExternalLink, Plus, ShieldCheck, Activity, Eye, Award,
+  TrendingUp, TrendingDown, BarChart3, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { CircumcisionBooking } from '../../types';
 import { CertificatePrintModal, CertificatePrintData } from '../bookings/CertificatePrintModal';
@@ -28,7 +29,13 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
 
   // Selected date for patient schedules (default: today)
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
+
+  // Selected month (YYYY-MM) for monthly completed patients & MoM comparison
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
+  const [showMonthlyPatientsDetail, setShowMonthlyPatientsDetail] = useState<boolean>(true);
+  const [showAllMonthlyPatients, setShowAllMonthlyPatients] = useState<boolean>(false);
 
   // Search filter inside schedule table
   const [scheduleSearch, setScheduleSearch] = useState<string>('');
@@ -99,10 +106,103 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
     }
   };
 
-  // 1. STATISTIK PASIEN TERSUNAT / YANG SUDAH SELESAI
+  // Month helpers & formatters
+  const getAdjacentMonth = (ym: string, delta: number): string => {
+    try {
+      const [yStr, mStr] = ym.split('-');
+      const d = new Date(Number(yStr), Number(mStr) - 1 + delta, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    } catch {
+      return currentMonthStr;
+    }
+  };
+
+  const formatIndonesianMonth = (ym: string, short = false) => {
+    if (!ym || !ym.includes('-')) return ym;
+    try {
+      const [y, m] = ym.split('-').map(Number);
+      const d = new Date(y, m - 1, 1);
+      return d.toLocaleDateString('id-ID', {
+        month: short ? 'short' : 'long',
+        year: short ? '2-digit' : 'numeric',
+      });
+    } catch {
+      return ym;
+    }
+  };
+
+  // 1. STATISTIK PASIEN TERSUNAT / YANG SUDAH SELESAI (PER BULAN & KOMPARASI)
   const completedAllTimeProcedures = useMemo(() => {
     return procedures.filter(p => p.status === 'COMPLETED');
   }, [procedures]);
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    // Include last 6 months up to current month
+    for (let i = 5; i >= 0; i--) {
+      set.add(getAdjacentMonth(currentMonthStr, -i));
+    }
+    set.add(selectedMonth);
+    for (const p of procedures) {
+      if (p.procedureDate && p.procedureDate.length >= 7) {
+        set.add(p.procedureDate.slice(0, 7));
+      }
+    }
+    for (const b of bookings) {
+      if (b.bookingDate && b.bookingDate.length >= 7) {
+        set.add(b.bookingDate.slice(0, 7));
+      }
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [procedures, bookings, currentMonthStr, selectedMonth]);
+
+  const completedSelectedMonthProcedures = useMemo(() => {
+    return completedAllTimeProcedures
+      .filter(p => (p.procedureDate || '').startsWith(selectedMonth))
+      .sort((a, b) => (b.procedureDate || '').localeCompare(a.procedureDate || '') || b.id - a.id);
+  }, [completedAllTimeProcedures, selectedMonth]);
+
+  const prevMonthStr = useMemo(() => getAdjacentMonth(selectedMonth, -1), [selectedMonth]);
+
+  const completedPrevMonthCount = useMemo(() => {
+    return completedAllTimeProcedures.filter(p => (p.procedureDate || '').startsWith(prevMonthStr)).length;
+  }, [completedAllTimeProcedures, prevMonthStr]);
+
+  const momDiff = completedSelectedMonthProcedures.length - completedPrevMonthCount;
+  const momPct = completedPrevMonthCount > 0
+    ? Math.round((momDiff / completedPrevMonthCount) * 100)
+    : (completedSelectedMonthProcedures.length > 0 ? 100 : 0);
+
+  // 6-month trend bars ending at the later of selectedMonth or currentMonthStr
+  const monthlyComparisonSeries = useMemo(() => {
+    const anchor = selectedMonth > currentMonthStr ? selectedMonth : currentMonthStr;
+    const months: string[] = [];
+    for (let i = 5; i >= 0; i--) {
+      months.push(getAdjacentMonth(anchor, -i));
+    }
+    if (!months.includes(selectedMonth)) {
+      months.shift();
+      months.push(selectedMonth);
+      months.sort();
+    }
+    const countMap: Record<string, number> = {};
+    for (const p of completedAllTimeProcedures) {
+      const m = (p.procedureDate || '').slice(0, 7);
+      if (m) countMap[m] = (countMap[m] || 0) + 1;
+    }
+    const maxCount = Math.max(1, ...months.map(m => countMap[m] || 0));
+    return months.map(m => {
+      const count = countMap[m] || 0;
+      return {
+        month: m,
+        shortLabel: formatIndonesianMonth(m, true),
+        fullLabel: formatIndonesianMonth(m, false),
+        count,
+        heightPct: Math.max(8, Math.round((count / maxCount) * 100)),
+        isSelected: m === selectedMonth,
+      };
+    });
+  }, [completedAllTimeProcedures, selectedMonth, currentMonthStr]);
 
   const completedTodayProcedures = useMemo(() => {
     return procedures.filter(p => p.status === 'COMPLETED' && p.procedureDate === selectedDate);
@@ -220,26 +320,110 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
           WIDGET 1: JUMLAH PASIEN TERSUNAT / YANG SUDAH SELESAI
          ========================================================================= */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Total Pasien Tersunat Selesai (Kumulatif) */}
-        <div className="bg-white p-5 rounded-2xl border-2 border-emerald-500/60 shadow-xs hover:border-emerald-600 transition-all relative overflow-hidden">
-          <div className="flex items-center justify-between">
+        {/* Card 1: Pasien Tersunat Selesai (Sesuai Bulan Terpilih + Selector Inline + MoM Delta) */}
+        <div className="bg-white p-5 rounded-2xl border-2 border-emerald-500/70 shadow-xs hover:border-emerald-600 transition-all relative overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-black text-emerald-900 uppercase tracking-wider">
               Pasien Selesai Tersunat
             </span>
-            <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-black shadow-2xs">
+            <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-black shadow-2xs shrink-0">
               <CheckCircle2 className="w-5 h-5" />
             </div>
           </div>
+
+          {/* Inline Month Selector inside Card 1 */}
+          <div className="mt-2 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMonth(getAdjacentMonth(selectedMonth, -1));
+                setShowAllMonthlyPatients(false);
+              }}
+              className="p-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer shrink-0"
+              title="Bulan Sebelumnya"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+
+            <select
+              value={selectedMonth}
+              onChange={(e) => {
+                setSelectedMonth(e.target.value);
+                setShowAllMonthlyPatients(false);
+              }}
+              aria-label="Pilih Bulan Pasien Selesai Tersunat"
+              className="flex-1 min-w-0 px-2.5 py-1 bg-emerald-50 border border-emerald-300 rounded-lg text-[11px] font-black text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+            >
+              {availableMonths.map((m) => (
+                <option key={m} value={m}>
+                  {formatIndonesianMonth(m)}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMonth(getAdjacentMonth(selectedMonth, 1));
+                setShowAllMonthlyPatients(false);
+              }}
+              className="p-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer shrink-0"
+              title="Bulan Berikutnya"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+
+            {selectedMonth !== currentMonthStr && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedMonth(currentMonthStr);
+                  setShowAllMonthlyPatients(false);
+                }}
+                className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                title="Kembali ke Bulan Ini"
+              >
+                Bulan Ini
+              </button>
+            )}
+          </div>
+
           <div className="mt-3 flex items-baseline gap-2">
             <span className="text-3xl sm:text-4xl font-black text-emerald-700 tracking-tight font-mono">
-              {completedAllTimeProcedures.length}
+              {completedSelectedMonthProcedures.length}
             </span>
             <span className="text-xs font-bold text-emerald-800">Anak Selesai</span>
           </div>
-          <p className="mt-1.5 text-xs text-slate-500 font-medium flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-            Total kumulatif tindakan medis sukses
-          </p>
+
+          {/* Month-over-Month Comparison Badge */}
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-black ${
+              momDiff > 0
+                ? 'bg-emerald-100 text-emerald-800'
+                : momDiff < 0
+                ? 'bg-rose-100 text-rose-700'
+                : 'bg-slate-100 text-slate-600'
+            }`}>
+              {momDiff > 0 ? <TrendingUp className="w-3 h-3" /> : momDiff < 0 ? <TrendingDown className="w-3 h-3" /> : null}
+              {momDiff > 0
+                ? `+${momDiff} anak (+${momPct}%)`
+                : momDiff < 0
+                ? `${momDiff} anak (${momPct}%)`
+                : 'Sama'} vs {formatIndonesianMonth(prevMonthStr, true)}
+            </span>
+          </div>
+
+          <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-medium">
+            <span>Kumulatif total: <strong className="text-slate-700">{completedAllTimeProcedures.length}</strong> anak</span>
+            <button
+              type="button"
+              onClick={() => setShowMonthlyPatientsDetail(prev => !prev)}
+              className="text-emerald-700 hover:text-emerald-900 font-black inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>Rincian</span>
+              {showMonthlyPatientsDetail ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </div>
 
         {/* Card 2: Pasien Selesai Tersunat Tanggal Terpilih / Hari Ini */}
@@ -303,6 +487,172 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
           <p className="mt-1.5 text-xs text-slate-500 font-medium">
             Rekam medis digital tersimpan lengkap
           </p>
+        </div>
+      </div>
+
+      {/* =========================================================================
+          WIDGET 1B: PERBANDINGAN ANTAR BULAN & RINCIAN PASIEN SELESAI BULAN TERPILIH
+         ========================================================================= */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Monthly Trend Comparison Bar Chart */}
+        <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-xs p-5 flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                <BarChart3 className="w-4 h-4 text-emerald-600" />
+                Perbandingan Pasien Selesai (6 Bulan)
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Klik batang bulan untuk melihat rincian pasien bulan tersebut.
+              </p>
+            </div>
+            <span className="text-[10.5px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600 whitespace-nowrap shrink-0">
+              {completedPrevMonthCount} anak ({formatIndonesianMonth(prevMonthStr, true)}) → {completedSelectedMonthProcedures.length} anak
+            </span>
+          </div>
+
+          <div className="mt-5 grid grid-cols-6 gap-2 items-end h-36 pt-4">
+            {monthlyComparisonSeries.map((item) => (
+              <button
+                key={item.month}
+                type="button"
+                onClick={() => {
+                  setSelectedMonth(item.month);
+                  setShowMonthlyPatientsDetail(true);
+                  setShowAllMonthlyPatients(false);
+                }}
+                className="flex flex-col items-center justify-end h-full group cursor-pointer focus:outline-none"
+                title={`${item.fullLabel}: ${item.count} anak selesai`}
+              >
+                <span className={`text-[11px] font-mono font-black mb-1 ${
+                  item.isSelected ? 'text-emerald-700' : 'text-slate-600 group-hover:text-emerald-700'
+                }`}>
+                  {item.count}
+                </span>
+                <div className="w-full max-w-[38px] flex-1 flex items-end justify-center">
+                  <div
+                    style={{ height: `${item.heightPct}%` }}
+                    className={`w-full rounded-t-lg transition-all ${
+                      item.isSelected
+                        ? 'bg-gradient-to-t from-emerald-600 to-emerald-400 ring-2 ring-emerald-500/40 shadow-xs'
+                        : 'bg-slate-200 group-hover:bg-emerald-300'
+                    }`}
+                  />
+                </div>
+                <span className={`mt-1.5 text-[10px] font-bold tracking-tight whitespace-nowrap ${
+                  item.isSelected ? 'text-emerald-800 font-black' : 'text-slate-500'
+                }`}>
+                  {item.shortLabel}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Rincian Pasien Selesai Tersunat pada Bulan Terpilih */}
+        <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-xs p-5 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                Rincian Pasien Tersunat — {formatIndonesianMonth(selectedMonth)}
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Tercatat <strong className="text-emerald-700">{completedSelectedMonthProcedures.length} anak</strong> telah selesai menjalani tindakan sunat di bulan ini.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMonthlyPatientsDetail(prev => !prev)}
+              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>{showMonthlyPatientsDetail ? 'Sembunyikan' : 'Tampilkan Rincian'}</span>
+              {showMonthlyPatientsDetail ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+
+          {showMonthlyPatientsDetail && (
+            <div className="mt-3 flex-1">
+              {completedSelectedMonthProcedures.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400 font-medium">
+                  Belum ada pasien yang selesai tersunat pada bulan {formatIndonesianMonth(selectedMonth)}.
+                </div>
+              ) : (
+                <>
+                  <div className="overflow-x-auto rounded-xl border border-slate-100">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 uppercase text-[10px] font-black tracking-wider border-b border-slate-200">
+                          <th className="py-2 px-3">Tanggal</th>
+                          <th className="py-2 px-3">Pasien Anak</th>
+                          <th className="py-2 px-3">Paket / Metode</th>
+                          <th className="py-2 px-3">Dokter</th>
+                          <th className="py-2 px-3 text-right">Sertifikat</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {(showAllMonthlyPatients
+                          ? completedSelectedMonthProcedures
+                          : completedSelectedMonthProcedures.slice(0, 5)
+                        ).map((proc) => (
+                          <tr key={proc.id} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="py-2 px-3 font-mono font-bold text-slate-700 whitespace-nowrap">
+                              {proc.procedureDate || '-'}
+                            </td>
+                            <td className="py-2 px-3">
+                              <div className="font-black text-slate-900">{proc.patientName}</div>
+                              <div className="text-[10px] text-slate-500">
+                                RM: {proc.rmNumber || '-'} • {proc.patientAge ? `${proc.patientAge} th` : '-'}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-slate-700 max-w-[140px] truncate">
+                              {proc.packageName || proc.methodType || 'Paket Khitan'}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600 font-medium whitespace-nowrap">
+                              {proc.doctorNameSnapshot || proc.doctorName || '-'}
+                            </td>
+                            <td className="py-2 px-3 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCertificateData({
+                                    patientName: proc.patientName,
+                                    rmNumber: proc.rmNumber,
+                                    bookingNumber: proc.bookingNumber,
+                                    bookingDate: proc.procedureDate,
+                                    packageName: proc.packageName || proc.methodType,
+                                    doctorName: proc.doctorNameSnapshot || proc.doctorName,
+                                  })
+                                }
+                                className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                <Award className="w-3 h-3 text-amber-600" />
+                                <span>Cetak</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {completedSelectedMonthProcedures.length > 5 && (
+                    <div className="pt-2.5 flex items-center justify-between text-[11px] text-slate-500">
+                      <span>
+                        Menampilkan {showAllMonthlyPatients ? completedSelectedMonthProcedures.length : 5} dari {completedSelectedMonthProcedures.length} pasien
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllMonthlyPatients(prev => !prev)}
+                        className="font-black text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                      >
+                        {showAllMonthlyPatients ? 'Tampilkan Lebih Sedikit' : `Lihat Semua (${completedSelectedMonthProcedures.length} Anak)`}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

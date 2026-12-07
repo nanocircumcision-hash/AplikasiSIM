@@ -347,6 +347,9 @@ export interface PaymentTransaction {
   referenceNumber?: string;
   notes?: string;
   receivedBy: string;
+  recognitionStatus?: 'DEFERRED' | 'RECOGNIZED' | 'REFUNDED' | string;
+  recognizedPeriodMonth?: string | null;
+  procedureId?: number | null;
 }
 
 export interface Invoice {
@@ -503,6 +506,7 @@ export interface ExpenseTransaction {
   id: number;
   transactionNumber: string;
   expenseDate: string;
+  accountingPeriod?: string;
   expenseCategoryId?: number;
   categoryName: string;
   title?: string;
@@ -656,6 +660,8 @@ export interface TransactionItem {
   totalAmount: number;
   isStockDeducted: boolean;
   deductedAt?: string;
+  branchCode?: string;
+  transactionDate?: string;
   notes?: string;
   selectedSize?: string;
   selectedBrand?: string;
