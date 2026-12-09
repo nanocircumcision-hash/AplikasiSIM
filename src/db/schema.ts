@@ -26,6 +26,7 @@ export const users = pgTable('users', {
   branchCode: text('branch_code').default('PUSAT'), // 'PUSAT' | 'CABANG-01' | 'CABANG-02' | 'ALL'
   lastLogin: timestamp('last_login'),
   isActive: boolean('is_active').notNull().default(true),
+  isGhost: boolean('is_ghost').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow(),
 });
 
