@@ -182,6 +182,34 @@ export const FinancialReportView: React.FC = () => {
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
   const [reportData, setReportData] = useState<ProfitLossResponse | null>(null);
+  const [monthlyClassification, setMonthlyClassification] = useState<{
+    months: Array<{
+      periodMonth: string;
+      monthLabel: string;
+      completedProceduresCount: number;
+      monthlyRevenue: number;
+      operatingExpense: number;
+      expenseCount: number;
+      doctorFees: number;
+      employeeFeesAndSalaries: number;
+      addonHpp: number;
+      revenueAfterOperatingExpense: number;
+      totalAllBeban: number;
+      netProfit: number;
+    }>;
+    totals: {
+      completedProceduresCount: number;
+      monthlyRevenue: number;
+      operatingExpense: number;
+      expenseCount: number;
+      doctorFees: number;
+      employeeFeesAndSalaries: number;
+      addonHpp: number;
+      revenueAfterOperatingExpense: number;
+      totalAllBeban: number;
+      netProfit: number;
+    };
+  } | null>(null);
   const [proceduresData, setProceduresData] = useState<{
     summary: {
       totalProcedures: number;
@@ -300,6 +328,15 @@ export const FinancialReportView: React.FC = () => {
       if (resProd.ok) {
         const dataProd = await resProd.json();
         setProductsData(dataProd);
+      }
+
+      // 4. Fetch Monthly Operational Expense Classification & Revenue Reduction
+      const monthlyParams = new URLSearchParams();
+      if (effectiveBranch) monthlyParams.append('branchCode', effectiveBranch);
+      const resMonthly = await fetch(`/api/reports/expenses-monthly?${monthlyParams.toString()}`, { headers });
+      if (resMonthly.ok) {
+        const dataMonthly = await resMonthly.json();
+        setMonthlyClassification(dataMonthly);
       }
     } catch (err) {
       console.error('Failed to fetch reports:', err);
@@ -595,6 +632,30 @@ export const FinancialReportView: React.FC = () => {
             maskVal(br.totalExpenses),
             maskVal(br.deferredDpAmount),
             maskVal(br.netProfit),
+          ]);
+        });
+        rows.push([]);
+      }
+
+      if (monthlyClassification && monthlyClassification.months.length > 0) {
+        rows.push([
+          'KLASIFIKASI PENDAPATAN & BEBAN OPERASIONAL PER BULAN',
+          'TINDAKAN SELESAI',
+          'PENDAPATAN BULANAN (RP)',
+          'BEBAN OPERASIONAL BULAN (RP)',
+          'PENDAPATAN STLH BEBAN OPS (RP)',
+          'FEE DOKTER & GAJI SDM (RP)',
+          'LABA BERSIH BULAN (RP)',
+        ]);
+        monthlyClassification.months.forEach((m) => {
+          rows.push([
+            m.monthLabel,
+            m.completedProceduresCount,
+            maskVal(m.monthlyRevenue),
+            m.operatingExpense,
+            maskVal(m.revenueAfterOperatingExpense),
+            maskVal(m.doctorFees + m.employeeFeesAndSalaries + m.addonHpp),
+            maskVal(m.netProfit),
           ]);
         });
         rows.push([]);
@@ -1248,6 +1309,122 @@ export const FinancialReportView: React.FC = () => {
                     </button>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {/* Monthly Operational Expense Classification & Revenue Reduction Breakdown */}
+          {monthlyClassification && monthlyClassification.months.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="p-5 pb-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4 text-rose-600" />
+                    Klasifikasi Pendapatan &amp; Beban Operasional Per Bulan
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Setiap beban operasional langsung mengurangi pendapatan bulanan pada periode bulannya masing-masing. Klik baris bulan untuk membuka detail Laba Rugi bulan tersebut.
+                  </p>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 uppercase text-[10.5px] font-black border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4">Bulan</th>
+                      <th className="py-3 px-3 text-center">Tindakan Selesai</th>
+                      <th className="py-3 px-4 text-right">Pendapatan Bulanan</th>
+                      <th className="py-3 px-4 text-right">(-) Beban Operasional</th>
+                      <th className="py-3 px-4 text-right">Pendapatan Stlh Ops</th>
+                      <th className="py-3 px-4 text-right">(-) Fee &amp; SDM</th>
+                      <th className="py-3 px-4 text-right">Laba Bersih Bulan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {monthlyClassification.months.map((m) => {
+                      const activeYm = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+                      const isRowActive = filterMode === 'MONTH' && m.periodMonth === activeYm;
+                      const sdmTotal = m.doctorFees + m.employeeFeesAndSalaries + m.addonHpp;
+                      return (
+                        <tr
+                          key={`pl-monthly-${m.periodMonth}`}
+                          onClick={() => {
+                            const [yStr, mStr] = m.periodMonth.split('-');
+                            const yNum = parseInt(yStr, 10);
+                            const mNum = parseInt(mStr, 10);
+                            if (!isNaN(yNum) && !isNaN(mNum)) {
+                              setFilterMode('MONTH');
+                              handleMonthChange(mNum, yNum);
+                            }
+                          }}
+                          className={`transition-colors cursor-pointer ${
+                            isRowActive ? 'bg-sky-50/80 font-semibold' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <td className="py-2.5 px-4">
+                            <span className={`font-black ${isRowActive ? 'text-sky-700' : 'text-slate-900'}`}>
+                              {m.monthLabel}
+                            </span>
+                            <div className="text-[10px] text-slate-400">
+                              {m.expenseCount} transaksi beban ops
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-bold text-slate-700">
+                            {m.completedProceduresCount} anak
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
+                            {formatRupiah(m.monthlyRevenue)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">
+                            - {formatRupiah(m.operatingExpense)}
+                          </td>
+                          <td className={`py-2.5 px-4 text-right font-mono font-bold ${
+                            m.revenueAfterOperatingExpense >= 0 ? 'text-sky-700' : 'text-rose-600'
+                          }`}>
+                            {formatRupiah(m.revenueAfterOperatingExpense)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono text-amber-700">
+                            - {formatRupiah(sdmTotal)}
+                          </td>
+                          <td className={`py-2.5 px-4 text-right font-mono font-black ${
+                            m.netProfit >= 0 ? 'text-slate-900' : 'text-rose-600'
+                          }`}>
+                            {formatRupiah(m.netProfit)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot className="bg-slate-900 text-white text-xs font-black">
+                    <tr>
+                      <td className="py-2.5 px-4 uppercase">
+                        Total ({monthlyClassification.months.length} Bulan)
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        {monthlyClassification.totals.completedProceduresCount} anak
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-emerald-400">
+                        {formatRupiah(monthlyClassification.totals.monthlyRevenue)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-rose-300">
+                        - {formatRupiah(monthlyClassification.totals.operatingExpense)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-sky-300">
+                        {formatRupiah(monthlyClassification.totals.revenueAfterOperatingExpense)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-amber-300">
+                        - {formatRupiah(
+                          monthlyClassification.totals.doctorFees +
+                          monthlyClassification.totals.employeeFeesAndSalaries +
+                          monthlyClassification.totals.addonHpp
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-emerald-400">
+                        {formatRupiah(monthlyClassification.totals.netProfit)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
               </div>
             </div>
           )}

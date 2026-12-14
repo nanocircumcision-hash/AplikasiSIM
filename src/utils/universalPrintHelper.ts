@@ -22,23 +22,32 @@ export interface PrintOptions {
   paperSize?: PrintPaperSize;
   clinicName?: string;
   autoPrint?: boolean;
+  documentType?: 'standard' | 'consent';
 }
 
 /**
  * Universal Standalone Print CSS for all clinic documents.
  * Emulates Tailwind styles and enforces crisp print typography & exact paper margins.
  */
-export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string => {
+export const getUniversalPrintCss = (
+  paperSize: PrintPaperSize = 'A4',
+  documentType: 'standard' | 'consent' = 'standard'
+): string => {
+  const isConsent = documentType === 'consent';
   const pageMarginRule = 
     paperSize === 'A4-Landscape'
       ? '@page { size: A4 landscape; margin: 8mm 10mm 8mm 10mm; }'
       : paperSize === 'F4'
-      ? '@page { size: 215mm 330mm portrait; margin: 9mm 12mm 10mm 12mm; }'
+      ? (isConsent
+          ? '@page { size: 215mm 330mm portrait; margin: 15mm 20mm; }'
+          : '@page { size: 215mm 330mm portrait; margin: 9mm 12mm 10mm 12mm; }')
       : paperSize === 'POS-58'
       ? '@page { size: 58mm auto; margin: 2mm 2mm 2mm 2mm; }'
       : paperSize === 'POS-80'
       ? '@page { size: 80mm auto; margin: 3mm 3mm 3mm 3mm; }'
-      : '@page { size: A4 portrait; margin: 8mm 10mm 8mm 10mm; }';
+      : (isConsent
+          ? '@page { size: A4 portrait; margin: 15mm 20mm; }'
+          : '@page { size: A4 portrait; margin: 8mm 10mm 8mm 10mm; }');
 
   return `
     ${pageMarginRule}
@@ -368,6 +377,210 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
       border: none !important;
     }
 
+    /* Universal Anti-Cutoff & Wrapping Protection for Informed Consent (F4 & A4) */
+    .consent-sheet-page,
+    .consent-1page,
+    .consent-kop-header,
+    .consent-box,
+    .consent-kv-grid,
+    .consent-kv-grid-compact,
+    .consent-paragraphs,
+    .consent-ol,
+    .consent-ol-p1,
+    .consent-table {
+      max-width: 100% !important;
+      overflow-wrap: break-word !important;
+      word-wrap: break-word !important;
+    }
+
+    .consent-kop-header,
+    .consent-doc-title,
+    .consent-box,
+    .consent-paragraphs > p,
+    .consent-ol > li,
+    .consent-ol-p1 > li,
+    .consent-anamnesis-block,
+    .prescription-box,
+    .consent-sig-block,
+    .consent-sig-table {
+      break-inside: avoid !important;
+      page-break-inside: avoid !important;
+    }
+
+    /* Proportional A4 Scaling (210mm x 297mm, margin 15mm 20mm) */
+    body.print-a4 .consent-sheet-page,
+    body.print-a4 .consent-1page {
+      padding: 0 !important;
+      width: 100% !important;
+      max-width: 100% !important;
+    }
+    body.print-a4 .consent-kop-header {
+      gap: 11px !important;
+      padding-bottom: 6px !important;
+    }
+    body.print-a4 .print-kop-logo,
+    body.print-a4 img.print-kop-logo {
+      max-height: 44px !important;
+      height: 44px !important;
+      max-width: 56px !important;
+    }
+    body.print-a4 .consent-kop-header h1 {
+      font-size: 15px !important;
+      line-height: 1.15 !important;
+    }
+    body.print-a4 .consent-kop-header h2 {
+      font-size: 10px !important;
+    }
+    body.print-a4 .consent-kop-header p {
+      font-size: 9.5px !important;
+      line-height: 1.25 !important;
+    }
+    body.print-a4 .consent-doc-title {
+      margin: 8px 0 9px 0 !important;
+    }
+    body.print-a4 .consent-doc-title h3 {
+      font-size: 14px !important;
+      line-height: 1.25 !important;
+    }
+    body.print-a4 .consent-doc-title p {
+      font-size: 10.5px !important;
+      margin-top: 2px !important;
+    }
+    body.print-a4 .consent-body-1page {
+      margin-top: 8px !important;
+      font-size: 11px !important;
+      line-height: 1.48 !important;
+    }
+    body.print-a4 .consent-box {
+      padding: 8px 10px !important;
+      margin: 8px 0 10px 0 !important;
+      font-size: 10.5px !important;
+      line-height: 1.4 !important;
+    }
+    body.print-a4 .consent-section-heading {
+      font-size: 10.5px !important;
+      padding-bottom: 3px !important;
+      margin-bottom: 5px !important;
+    }
+    body.print-a4 .consent-ol {
+      padding-left: 18px !important;
+      margin: 6px 0 !important;
+    }
+    body.print-a4 .consent-ol > li {
+      margin-bottom: 4.5px !important;
+    }
+    body.print-a4 .consent-body-p1 {
+      margin-top: 8px !important;
+      font-size: 11.4px !important;
+      line-height: 1.48 !important;
+    }
+    body.print-a4 .consent-ol-p1 {
+      padding-left: 20px !important;
+      margin: 6px 0 !important;
+    }
+    body.print-a4 .consent-ol-p1 > li {
+      margin-bottom: 5px !important;
+    }
+    body.print-a4 .consent-ul {
+      padding-left: 18px !important;
+      margin-top: 3px !important;
+      margin-bottom: 2px !important;
+    }
+    body.print-a4 .consent-ul > li {
+      margin-bottom: 1.5px !important;
+    }
+    body.print-a4 .consent-body-p2 {
+      margin-top: 10px !important;
+      font-size: 12px !important;
+      line-height: 1.62 !important;
+    }
+    body.print-a4 .consent-kv-grid {
+      row-gap: 4px !important;
+      column-gap: 8px !important;
+      padding-left: 8px !important;
+      margin-bottom: 10px !important;
+      font-size: 11.8px !important;
+      line-height: 1.5 !important;
+    }
+    body.print-a4 .consent-paragraphs > p {
+      margin: 0 0 10px 0 !important;
+      font-size: 12px !important;
+      line-height: 1.62 !important;
+    }
+    body.print-a4 .consent-body-p3 {
+      margin-top: 6px !important;
+      font-size: 10.6px !important;
+      line-height: 1.38 !important;
+    }
+    body.print-a4 .consent-kv-grid-compact {
+      row-gap: 2px !important;
+      column-gap: 6px !important;
+      padding-left: 8px !important;
+      font-size: 10.6px !important;
+      line-height: 1.36 !important;
+    }
+    body.print-a4 .consent-anamnesis-block {
+      margin-top: 8px !important;
+      padding-top: 6px !important;
+    }
+    body.print-a4 .consent-table {
+      font-size: 10.3px !important;
+      margin-top: 4px !important;
+      margin-bottom: 6px !important;
+      table-layout: fixed !important;
+    }
+    body.print-a4 .consent-table td {
+      padding: 3.5px 6px !important;
+      width: auto !important;
+      word-break: break-word !important;
+    }
+    body.print-a4 .consent-rx-cell {
+      height: 112px !important;
+      padding: 8px 12px !important;
+    }
+    body.print-a4 .consent-rx-inner {
+      min-height: 92px !important;
+    }
+    body.print-a4 .consent-rx-lines {
+      gap: 19px !important;
+      padding-top: 14px !important;
+    }
+    body.print-a4 .consent-sig-table {
+      margin-top: 10px !important;
+    }
+    body.print-a4 .consent-sig-cell {
+      height: 82px !important;
+      padding: 4px !important;
+    }
+    body.print-a4 .consent-sig-space {
+      height: 42px !important;
+    }
+    body.print-a4 .consent-p2-sig {
+      margin-top: 24px !important;
+    }
+    body.print-a4 .consent-p2-sig-space {
+      height: 54px !important;
+    }
+    body.print-a4 .consent-p3-sig {
+      margin-top: 10px !important;
+    }
+    body.print-a4 .consent-p3-sig-space {
+      height: 38px !important;
+    }
+
+    /* Proportional F4 / Legal Table Safety (215mm x 330mm, margin 15mm 20mm) */
+    body.print-f4 .consent-sheet-page,
+    body.print-f4 .consent-1page {
+      padding: 0 !important;
+    }
+    body.print-f4 .consent-table {
+      table-layout: fixed !important;
+    }
+    body.print-f4 .consent-table td {
+      width: auto !important;
+      word-break: break-word !important;
+    }
+
     /* Common Layout & Grid Emulation */
     .flex { display: flex !important; }
     .inline-flex { display: inline-flex !important; }
@@ -439,10 +652,11 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .w-36 { width: 144px !important; }
     .w-40 { width: 160px !important; }
 
+    .print-kop { display: flex !important; }
     .grid { display: grid !important; }
-    .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
-    .grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
-    .grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+    .grid-cols-2, .sm\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+    .grid-cols-3, .md\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+    .grid-cols-4, .lg\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
     .grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)) !important; }
     .col-span-3 { grid-column: span 3 / span 3 !important; }
     .col-span-4 { grid-column: span 4 / span 4 !important; }
@@ -451,6 +665,9 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .col-span-8 { grid-column: span 8 / span 8 !important; }
     .col-span-9 { grid-column: span 9 / span 9 !important; }
     .col-span-12 { grid-column: span 12 / span 12 !important; }
+    .p-3 { padding: 8px !important; }
+    .p-4 { padding: 10px !important; }
+    .p-5 { padding: 12px !important; }
 
     /* Tables */
     table {
@@ -522,6 +739,7 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .rounded { border-radius: 4px !important; }
     .rounded-lg { border-radius: 6px !important; }
     .rounded-xl { border-radius: 8px !important; }
+    .rounded-2xl { border-radius: 10px !important; }
     .rounded-full { border-radius: 9999px !important; }
 
     /* Doctor Prescription Box Print Enforcement */
@@ -560,12 +778,25 @@ export const getUniversalPrintCss = (paperSize: PrintPaperSize = 'A4'): string =
     .text-slate-700 { color: #334155 !important; }
     .text-slate-600 { color: #475569 !important; }
     .text-slate-500 { color: #64748b !important; }
+    .text-slate-400 { color: #94a3b8 !important; }
+    .text-slate-300 { color: #cbd5e1 !important; }
+    .text-sky-300 { color: #7dd3fc !important; }
+    .text-sky-700 { color: #0369a1 !important; }
     .text-sky-800 { color: #075985 !important; }
     .text-sky-900 { color: #0c4a6e !important; }
+    .text-emerald-400 { color: #34d399 !important; }
+    .text-emerald-600 { color: #059669 !important; }
+    .text-emerald-700 { color: #047857 !important; }
     .text-emerald-800 { color: #065f46 !important; }
     .text-emerald-900 { color: #064e3b !important; }
+    .text-amber-300 { color: #fcd34d !important; }
+    .text-amber-700 { color: #b45309 !important; }
     .text-amber-800 { color: #92400e !important; }
+    .text-rose-300 { color: #fda4af !important; }
+    .text-rose-400 { color: #fb7185 !important; }
+    .text-rose-600 { color: #e11d48 !important; }
     .text-rose-700 { color: #be123c !important; }
+    .text-rose-900 { color: #881337 !important; }
 
     /* Checkbox & Radio boxes in print */
     input[type="checkbox"], input[type="radio"] {
@@ -585,9 +816,14 @@ export const buildStandaloneDocumentHtml = (
     title = 'Dokumen Resmi Nano Circumcision',
     paperSize = 'A4',
     clinicName = 'Nano Circumcision Clinic',
+    documentType = 'standard',
   } = options;
 
-  const css = getUniversalPrintCss(paperSize);
+  const css = getUniversalPrintCss(paperSize, documentType);
+  const paperClass =
+    documentType === 'consent'
+      ? (paperSize === 'F4' ? 'print-f4' : 'print-a4')
+      : '';
 
   return `<!DOCTYPE html>
 <html lang="id">
@@ -599,7 +835,7 @@ export const buildStandaloneDocumentHtml = (
     ${css}
   </style>
 </head>
-<body>
+<body class="${paperClass}">
   <!-- Screen Navigation / Control Toolbar (Hidden when printing) -->
   <div class="screen-toolbar no-print">
     <div style="display: flex; align-items: center; gap: 10px;">
@@ -610,7 +846,7 @@ export const buildStandaloneDocumentHtml = (
       </div>
     </div>
     <div style="display: flex; align-items: center; gap: 8px;">
-      <button class="btn btn-print" onclick="window.print()">
+      <button class="btn btn-print" onclick="triggerPrintWithPaperClass()">
         <span>Cetak Dokumen / Simpan PDF</span>
       </button>
       <button class="btn btn-close" onclick="window.close()">
@@ -624,13 +860,30 @@ export const buildStandaloneDocumentHtml = (
   </div>
 
   <script>
+    var activePaperClass = '${paperClass}';
+    function applyPaperClass() {
+      if (activePaperClass) {
+        document.body.classList.remove('print-a4', 'print-f4');
+        document.body.classList.add(activePaperClass);
+      }
+    }
+    function cleanupPaperClass() {
+      document.body.classList.remove('print-a4', 'print-f4');
+    }
+    window.onbeforeprint = applyPaperClass;
+    window.onafterprint = cleanupPaperClass;
+    function triggerPrintWithPaperClass() {
+      applyPaperClass();
+      window.print();
+    }
+
     // Automatic print trigger if requested
     window.addEventListener('load', function() {
       // Small timeout to allow images (like clinic logo) to fully render
       setTimeout(function() {
         if (${options.autoPrint !== false}) {
           try {
-            window.print();
+            triggerPrintWithPaperClass();
           } catch(e) {
             console.warn('Auto print trigger error:', e);
           }
@@ -760,9 +1013,16 @@ export const printElementById = (
     return false;
   }
 
-  const standaloneHtml = buildStandaloneDocumentHtml(contentHtml, options);
+  const standaloneHtml = buildStandaloneDocumentHtml(contentHtml, {
+    ...options,
+    autoPrint: false,
+  });
   return executeIsolatedPrint(standaloneHtml, () => {
-    openHtmlInNewTab(standaloneHtml);
+    const fallbackHtml = buildStandaloneDocumentHtml(contentHtml, {
+      ...options,
+      autoPrint: true,
+    });
+    openHtmlInNewTab(fallbackHtml);
   });
 };
 

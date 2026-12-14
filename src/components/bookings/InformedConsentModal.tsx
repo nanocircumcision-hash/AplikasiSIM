@@ -25,8 +25,25 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
 }) => {
   const { settings, branches, activeBranchCode, circumcisionMethods, packages } = useClinic();
   const [activeTab, setActiveTab] = useState<'CONSENT_1PAGE' | 'PAGE1' | 'PAGE2' | 'PAGE3' | 'ALL'>('CONSENT_1PAGE');
+  const [paperSize, setPaperSize] = useState<'F4' | 'A4'>(() => {
+    try {
+      const saved = localStorage.getItem('nano_consent_paper_size');
+      return saved === 'A4' || saved === 'F4' ? saved : 'F4';
+    } catch {
+      return 'F4';
+    }
+  });
   const [showEditForm, setShowEditForm] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  const handlePaperSizeChange = (nextSize: 'F4' | 'A4') => {
+    setPaperSize(nextSize);
+    try {
+      localStorage.setItem('nano_consent_paper_size', nextSize);
+    } catch {
+      // Ignore storage failures
+    }
+  };
 
   // Helper to extract city from branch
   const extractCity = (branch?: any) => {
@@ -143,6 +160,32 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
     }
   }, [booking, patient, branches, activeBranchCode, settings]);
 
+  // Sync body print-a4 / print-f4 class for browser Ctrl+P or window.print() and clean up via onafterprint
+  useEffect(() => {
+    if (!isOpen) {
+      document.body.classList.remove('print-a4', 'print-f4', 'is-printing-modal');
+      return;
+    }
+
+    const handleBeforePrint = () => {
+      document.body.classList.remove('print-a4', 'print-f4');
+      document.body.classList.add(paperSize === 'A4' ? 'print-a4' : 'print-f4', 'is-printing-modal');
+    };
+
+    const handleAfterPrint = () => {
+      document.body.classList.remove('print-a4', 'print-f4', 'is-printing-modal');
+    };
+
+    window.addEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
+
+    return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+      document.body.classList.remove('print-a4', 'print-f4', 'is-printing-modal');
+    };
+  }, [isOpen, paperSize]);
+
   if (!isOpen) return null;
 
   const formatDateIndonesian = (dateStr: string) => {
@@ -182,26 +225,45 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
 
   const getDocTitle = () => {
     const pName = formData.patientName || booking.patientName || 'Pasien';
-    if (activeTab === 'ALL') return `Informed Consent Lengkap (3 Lembar) - ${pName}`;
-    if (activeTab === 'PAGE1') return `Informed Consent Lembar 1 (T&C) - ${pName}`;
-    if (activeTab === 'PAGE2') return `Surat Persetujuan Tindakan - ${pName}`;
-    if (activeTab === 'PAGE3') return `Status Pasien & Riwayat Medis - ${pName}`;
-    return `Informed Consent 1 Lembar - ${pName}`;
+    if (activeTab === 'ALL') return `Informed Consent Lengkap (3 Lembar ${paperSize}) - ${pName}`;
+    if (activeTab === 'PAGE1') return `Informed Consent Lembar 1 (T&C ${paperSize}) - ${pName}`;
+    if (activeTab === 'PAGE2') return `Surat Persetujuan Tindakan (${paperSize}) - ${pName}`;
+    if (activeTab === 'PAGE3') return `Status Pasien & Riwayat Medis (${paperSize}) - ${pName}`;
+    return `Informed Consent 1 Lembar (${paperSize}) - ${pName}`;
   };
 
   const handlePrint = () => {
+    const paperClass = paperSize === 'A4' ? 'print-a4' : 'print-f4';
+    document.body.classList.remove('print-a4', 'print-f4');
+    document.body.classList.add(paperClass, 'is-printing-modal');
+
+    const prevOnAfterPrint = window.onafterprint;
+    window.onafterprint = (ev) => {
+      document.body.classList.remove('print-a4', 'print-f4', 'is-printing-modal');
+      if (typeof prevOnAfterPrint === 'function') {
+        prevOnAfterPrint.call(window, ev);
+      }
+      window.onafterprint = prevOnAfterPrint || null;
+    };
+
     printElementById('consent-print-document', {
       title: getDocTitle(),
-      paperSize: 'F4',
-      clinicName: settings?.clinicName || 'Nano Circumcision Clinic'
+      paperSize,
+      clinicName: settings?.clinicName || 'Nano Circumcision Clinic',
+      documentType: 'consent',
     });
+
+    window.setTimeout(() => {
+      document.body.classList.remove('print-a4', 'print-f4', 'is-printing-modal');
+    }, 1500);
   };
 
   const handleOpenNewTab = () => {
     openElementInNewTab('consent-print-document', {
       title: getDocTitle(),
-      paperSize: 'F4',
-      clinicName: settings?.clinicName || 'Nano Circumcision Clinic'
+      paperSize,
+      clinicName: settings?.clinicName || 'Nano Circumcision Clinic',
+      documentType: 'consent',
     });
   };
 
@@ -264,14 +326,14 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                   : 'bg-amber-500/20 text-amber-400 border-amber-500/30'
               }`}>
                 {activeTab === 'ALL'
-                  ? '📄 3 Lembar F4/Legal (1 Halaman = 1 Lembar)'
+                  ? `3 Lembar ${paperSize === 'A4' ? 'A4' : 'F4/Legal'} (1 Halaman = 1 Lembar)`
                   : activeTab === 'PAGE1'
-                  ? 'Lembar 1: T&C (1 Lembar F4/Legal)'
+                  ? `Lembar 1: T&C (1 Lembar ${paperSize === 'A4' ? 'A4' : 'F4/Legal'})`
                   : activeTab === 'PAGE2'
-                  ? 'Lembar 2: Persetujuan (1 Lembar F4/Legal)'
+                  ? `Lembar 2: Persetujuan (1 Lembar ${paperSize === 'A4' ? 'A4' : 'F4/Legal'})`
                   : activeTab === 'PAGE3'
-                  ? 'Lembar 3: Status Pasien (1 Lembar F4/Legal)'
-                  : 'Format Ringkas (1 Lembar F4/Legal)'}
+                  ? `Lembar 3: Status Pasien (1 Lembar ${paperSize === 'A4' ? 'A4' : 'F4/Legal'})`
+                  : `Format Ringkas (1 Lembar ${paperSize === 'A4' ? 'A4' : 'F4/Legal'})`}
               </span>
             </div>
             <p className="text-xs text-slate-400 font-medium">
@@ -291,12 +353,12 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                 : 'text-emerald-400 hover:text-white'
             }`}
           >
-            ⭐ Ringkas (1 Lembar F4)
+            <span className="whitespace-nowrap">Ringkas (1 Lembar {paperSize})</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('PAGE1')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'PAGE1'
                 ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-400 hover:text-white'
@@ -307,7 +369,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('PAGE2')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'PAGE2'
                 ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-400 hover:text-white'
@@ -318,7 +380,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('PAGE3')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'PAGE3'
                 ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-400 hover:text-white'
@@ -329,22 +391,22 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'ALL'
                 ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            📄 Semua (3 Lembar F4)
+            Semua (3 Lembar {paperSize})
           </button>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setShowEditForm(!showEditForm)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 border ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 border whitespace-nowrap shrink-0 ${
               showEditForm 
                 ? 'bg-amber-500 text-white border-amber-600' 
                 : 'bg-slate-800 text-amber-400 border-slate-700 hover:bg-slate-700'
@@ -358,21 +420,38 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
           <button
             type="button"
             onClick={handleOpenNewTab}
-            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 hover:border-sky-500/40 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 hover:border-sky-500/40 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
             title="Buka pratinjau di tab baru untuk cetak mandiri atau simpan PDF"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Tab Baru / PDF</span>
           </button>
 
+          {/* Dropdown Ukuran Kertas (F4 / Legal vs A4) */}
+          <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl px-2.5 py-1 gap-1.5 shrink-0">
+            <label htmlFor="consent-paper-size-select" className="text-[11px] font-bold text-slate-400 whitespace-nowrap">
+              Kertas:
+            </label>
+            <select
+              id="consent-paper-size-select"
+              aria-label="Pilih ukuran kertas cetak"
+              value={paperSize}
+              onChange={(e) => handlePaperSizeChange(e.target.value as 'F4' | 'A4')}
+              className="bg-slate-800 text-white text-xs font-black focus:outline-none cursor-pointer pr-1"
+            >
+              <option value="F4">F4 / Legal (215×330mm)</option>
+              <option value="A4">A4 (210×297mm)</option>
+            </select>
+          </div>
+
           <button
             type="button"
             onClick={handlePrint}
-            className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-md shadow-emerald-600/30 transition-all"
-            title="Cetak langsung ke printer yang terhubung (Ukuran F4 / Legal)"
+            className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shadow-md shadow-emerald-600/30 transition-all whitespace-nowrap shrink-0"
+            title={`Cetak langsung ke printer (${paperSize === 'A4' ? 'Ukuran A4 210×297mm' : 'Ukuran F4 / Legal 215×330mm'})`}
           >
             <PrintDocumentIcon size={16} />
-            <span>{activeTab === 'ALL' ? 'Cetak Semua (3 Lembar F4)' : 'Cetak Dokumen (F4)'}</span>
+            <span>{activeTab === 'ALL' ? `Cetak Semua (3 Lembar ${paperSize})` : `Cetak Dokumen (${paperSize})`}</span>
           </button>
 
           <button
@@ -819,8 +898,11 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
           </div>
         )}
 
-        {/* Printable Sheets Container (F4 / Legal Width: 215mm) */}
-        <div id="consent-print-document" className="w-full max-w-[215mm] space-y-6 print:space-y-0 print:max-w-none print:w-full print:block">
+        {/* Printable Sheets Container (Responsive Width: F4 215mm or A4 210mm) */}
+        <div
+          id="consent-print-document"
+          className={`w-full ${paperSize === 'A4' ? 'max-w-[210mm] preview-a4' : 'max-w-[215mm] preview-f4'} space-y-6 print:space-y-0 print:max-w-none print:w-full print:block`}
+        >
           {/* ========================================================================= */}
           {/* INFORMED CONSENT RESMI: 1 LEMBAR F4 / LEGAL                               */}
           {/* ========================================================================= */}
@@ -944,34 +1026,34 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                     {formData.city}, {formatDateIndonesian(formData.date)}
                   </div>
                   {/* 3 Signature Columns (Clean minimalist borderless with elegant signature lines) */}
-                  <table className="consent-sig-table" style={{ width: '100%', borderCollapse: 'collapse', marginTop: '14px', border: 'none' }}>
+                  <table className="consent-sig-table consent-sig-block" style={{ width: '100%', borderCollapse: 'collapse', marginTop: '14px', border: 'none' }}>
                     <tbody>
                       <tr>
-                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                        <td className="consent-sig-cell" style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
                           <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
                             Orang Tua / Wali Pasien
                           </div>
-                          <div style={{ height: '58px' }}></div>
+                          <div className="consent-sig-space" style={{ height: '58px' }}></div>
                           <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
                             ( {formData.guardianName ? `Tn./Ny. ${formData.guardianName}` : 'Nama Terang Wali'} )
                           </div>
                         </td>
                         <td style={{ width: '3.5%', border: 'none' }}></td>
-                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                        <td className="consent-sig-cell" style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
                           <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
                             Dokter Operator Khitan
                           </div>
-                          <div style={{ height: '58px' }}></div>
+                          <div className="consent-sig-space" style={{ height: '58px' }}></div>
                           <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
                             ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
                           </div>
                         </td>
                         <td style={{ width: '3.5%', border: 'none' }}></td>
-                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                        <td className="consent-sig-cell" style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
                           <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
                             Perawat / Saksi Medis
                           </div>
-                          <div style={{ height: '58px' }}></div>
+                          <div className="consent-sig-space" style={{ height: '58px' }}></div>
                           <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
                             ( {formData.nurseName || 'Perawat Saksi'} )
                           </div>
@@ -1081,34 +1163,34 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                   </div>
 
                   {/* 3 Signature Boxes side by side (Clean minimalist borderless with signature line) */}
-                  <table className="consent-sig-table" style={{ width: '100%', borderCollapse: 'collapse', marginTop: '20px', border: 'none' }}>
+                  <table className="consent-sig-table consent-sig-block" style={{ width: '100%', borderCollapse: 'collapse', marginTop: '20px', border: 'none' }}>
                     <tbody>
                       <tr>
-                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                        <td className="consent-sig-cell" style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
                           <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
                             Orangtua / Wali Pasien
                           </div>
-                          <div style={{ height: '58px' }}></div>
+                          <div className="consent-sig-space" style={{ height: '58px' }}></div>
                           <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
                             ( {formData.guardianName ? `Tn. ${formData.guardianName}` : 'Nama Terang Wali'} )
                           </div>
                         </td>
                         <td style={{ width: '3.5%', border: 'none' }}></td>
-                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                        <td className="consent-sig-cell" style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
                           <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
                             Operator / Dokter
                           </div>
-                          <div style={{ height: '58px' }}></div>
+                          <div className="consent-sig-space" style={{ height: '58px' }}></div>
                           <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
                             ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
                           </div>
                         </td>
                         <td style={{ width: '3.5%', border: 'none' }}></td>
-                        <td style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
+                        <td className="consent-sig-cell" style={{ width: '31%', verticalAlign: 'top', border: 'none', padding: '6px 4px', textAlign: 'center', height: '105px' }}>
                           <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
                             Perawat
                           </div>
-                          <div style={{ height: '58px' }}></div>
+                          <div className="consent-sig-space" style={{ height: '58px' }}></div>
                           <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px', margin: '0 8px' }}>
                             ( {formData.nurseName || 'Perawat Khitan'} )
                           </div>
@@ -1200,7 +1282,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                   </div>
 
                   {/* Signature Section - Clean Borderless with elegant signature underline */}
-                  <div style={{ marginTop: '44px', display: 'flex', justifyContent: 'flex-end', paddingRight: '24px' }}>
+                  <div className="consent-sig-block consent-p2-sig" style={{ marginTop: '44px', display: 'flex', justifyContent: 'flex-end', paddingRight: '24px' }}>
                     <div style={{ width: '240px', textAlign: 'center', background: 'transparent' }}>
                       <div style={{ fontSize: '13px', color: '#1e293b', marginBottom: '6px', fontWeight: '500' }}>
                         {formData.city}, {formatDateIndonesian(formData.date)}
@@ -1208,7 +1290,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                       <div style={{ fontSize: '13px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
                         Orangtua / Wali Pasien
                       </div>
-                      <div style={{ height: '74px' }}></div>
+                      <div className="consent-p2-sig-space" style={{ height: '74px' }}></div>
                       <div style={{ fontSize: '13px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '5px' }}>
                         ( {formData.guardianName ? `Tn. ${formData.guardianName}` : 'Nama Terang Wali'} )
                       </div>
@@ -1480,6 +1562,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                     <tbody>
                       <tr>
                         <td
+                          className="consent-rx-cell"
                           style={{
                             border: 'none',
                             padding: '12px 16px',
@@ -1497,14 +1580,14 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                             </div>
 
                             {/* Prescription Content or Clean Ruled Lines (No unclear dots) */}
-                            <div style={{ flex: 1, minHeight: '144px', color: '#0f172a' }}>
+                            <div className="consent-rx-inner" style={{ flex: 1, minHeight: '144px', color: '#0f172a' }}>
                               {formData.doctorNotes ? (
                                 <div style={{ fontSize: '12.5px', lineHeight: '1.65', whiteSpace: 'pre-line', fontWeight: 500, color: '#000000' }}>
                                   {formData.doctorNotes}
                                 </div>
                               ) : (
                                 /* Clean crisp ruled lines - solid, sharp, never fuzzy dots */
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '26px', paddingTop: '20px' }}>
+                                <div className="consent-rx-lines" style={{ display: 'flex', flexDirection: 'column', gap: '26px', paddingTop: '20px' }}>
                                   <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
                                   <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
                                   <div style={{ borderBottom: '1px solid #94a3b8', width: '100%' }}></div>
@@ -1519,7 +1602,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                   </table>
 
                   {/* Dokter Penanggung Jawab Signature */}
-                  <div style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-end', paddingRight: '16px' }}>
+                  <div className="consent-sig-block consent-p3-sig" style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-end', paddingRight: '16px' }}>
                     <div style={{ width: '240px', textAlign: 'center', background: 'transparent' }}>
                       <div style={{ fontSize: '11.5px', color: '#1e293b', marginBottom: '3px', fontWeight: '500' }}>
                         {formData.city}, {formatDateIndonesian(formData.date)}
@@ -1527,7 +1610,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
                       <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', textTransform: 'uppercase' }}>
                         Dokter Operator Khitan
                       </div>
-                      <div style={{ height: '54px' }}></div>
+                      <div className="consent-p3-sig-space" style={{ height: '54px' }}></div>
                       <div style={{ fontSize: '11.5px', fontWeight: 'bold', color: '#000', borderTop: '1.5px solid #000000', paddingTop: '4px' }}>
                         ( {formData.doctorName ? `dr. ${formData.doctorName.replace(/^dr\.\s*/i, '')}` : 'dr. Operator Medis'} )
                       </div>

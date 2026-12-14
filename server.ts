@@ -2024,6 +2024,7 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
           await db.insert(expenseTransactions).values({
             transactionNumber: expNum,
             expenseDate: expDate,
+            accountingPeriod: expDate.slice(0, 7),
             categoryId: cat ? cat.id : undefined,
             categoryName: 'Fee Dokter Khitan',
             description: desc,
@@ -9119,9 +9120,11 @@ app.put('/api/doctor-fees/:id/status', requireAuth, async (req: AuthRequest, res
               ? `Fee Tambahan Dokter ${item.doctorName} - No: ${item.feeNumber} (${item.title || 'Insentif Manual'}${item.patientName ? ` • Pasien: ${item.patientName}` : ''})`
               : `Fee Dokter ${item.doctorName} - No: ${item.feeNumber} (Pasien ${item.patientName || '-'} • ${item.packageName || 'Tindakan Khitan'})`;
 
+            const expToday = new Date().toISOString().split('T')[0];
             await db.insert(expenseTransactions).values({
               transactionNumber: expNum,
-              expenseDate: new Date().toISOString().split('T')[0],
+              expenseDate: expToday,
+              accountingPeriod: expToday.slice(0, 7),
               categoryId: cat ? cat.id : undefined,
               categoryName: 'Fee Dokter Khitan',
               description: desc,
@@ -9204,6 +9207,7 @@ app.post('/api/doctor-fees/pay-batch', requireAuth, async (req: AuthRequest, res
     await db.insert(expenseTransactions).values({
       transactionNumber: expNum,
       expenseDate: dateStr,
+      accountingPeriod: dateStr.slice(0, 7),
       categoryId: cat ? cat.id : undefined,
       categoryName: 'Fee Dokter Khitan',
       description: desc,
@@ -9435,14 +9439,22 @@ app.post('/api/doctor-method-fees/sync-pending', requireAuth, async (req: AuthRe
 // Operational Expenses (Pengeluaran Operasional)
 app.get('/api/expenses', async (req, res) => {
   try {
+    const monthFilter = (req.query.month as string) || '';
+    const yearFilter = (req.query.year as string) || '';
     const list = await db.select().from(expenseTransactions).orderBy(desc(expenseTransactions.expenseDate), desc(expenseTransactions.id));
     const formatted = list.map((item) => ({
       ...item,
+      accountingPeriod: item.accountingPeriod || (item.expenseDate || '').slice(0, 7),
       title: item.description || '',
       expenseCategoryId: item.categoryId,
     }));
     const branchFilter = getBranchFilter(req);
-    const filtered = filterByBranch(formatted, branchFilter);
+    let filtered = filterByBranch(formatted, branchFilter);
+    if (monthFilter && /^\d{4}-\d{2}$/.test(monthFilter)) {
+      filtered = filtered.filter((e) => e.accountingPeriod === monthFilter);
+    } else if (yearFilter && /^\d{4}$/.test(yearFilter)) {
+      filtered = filtered.filter((e) => (e.accountingPeriod || '').startsWith(yearFilter));
+    }
     res.json(filtered);
   } catch (err: any) {
     res.status(500).json({ error: 'Gagal mengambil data pengeluaran' });
@@ -9504,7 +9516,7 @@ app.put('/api/expenses/:id', requireAuth, async (req: AuthRequest, res) => {
       return res.status(404).json({ error: 'Data pengeluaran operasional tidak ditemukan' });
     }
 
-    const { expenseDate, accountingPeriod, categoryName, categoryId, expenseCategoryId, description, title, amount, paymentMethod, status } = req.body;
+    const { expenseDate, accountingPeriod, categoryName, categoryId, expenseCategoryId, description, title, amount, paymentMethod, status, branchCode } = req.body;
     const resolvedDesc = description !== undefined ? description : (title !== undefined ? title : existing[0].description);
     const resolvedCatId = categoryId !== undefined ? categoryId : (expenseCategoryId !== undefined ? expenseCategoryId : existing[0].categoryId);
     const resolvedCatName = categoryName !== undefined ? categoryName : existing[0].categoryName;
@@ -9515,6 +9527,7 @@ app.put('/api/expenses/:id', requireAuth, async (req: AuthRequest, res) => {
       : (expenseDate !== undefined ? resolvedDate.slice(0, 7) : (existing[0].accountingPeriod || resolvedDate.slice(0, 7)));
     const resolvedPaymentMethod = paymentMethod !== undefined ? paymentMethod : existing[0].paymentMethod;
     const resolvedStatus = status !== undefined ? status : existing[0].status;
+    const resolvedBranch = (branchCode && branchCode !== 'ALL') ? String(branchCode) : existing[0].branchCode;
 
     const updated = await db.update(expenseTransactions).set({
       expenseDate: resolvedDate,
@@ -9525,6 +9538,7 @@ app.put('/api/expenses/:id', requireAuth, async (req: AuthRequest, res) => {
       amount: resolvedAmount,
       paymentMethod: resolvedPaymentMethod,
       status: resolvedStatus,
+      branchCode: resolvedBranch,
     }).where(eq(expenseTransactions.id, id)).returning();
 
     await recordAudit(
@@ -10274,6 +10288,302 @@ app.get('/api/reports/profit-loss', async (req, res) => {
   } catch (err: any) {
     console.error('Error in profit-loss report:', err);
     res.status(500).json({ error: 'Gagal menyusun laporan laba rugi' });
+  }
+});
+
+// Monthly Operational Expense Classification & Revenue Reduction Report (Klasifikasi Beban Operasional Per Bulan)
+app.get('/api/reports/expenses-monthly', async (req, res) => {
+  try {
+    await autoHealMissingPayments();
+    await syncFinancialRecognitionAndPeriods();
+    await syncDoctorFeesWithReports();
+
+    const branchFilter = getBranchFilter(req);
+    const yearFilter = ((req.query.year as string) || '').trim();
+    const monthFilter = ((req.query.month as string) || '').trim();
+
+    const indoMonths = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+    ];
+    const formatMonthLabel = (ym: string) => {
+      const [y, m] = ym.split('-');
+      const idx = parseInt(m, 10) - 1;
+      if (!y || isNaN(idx) || idx < 0 || idx > 11) return ym;
+      return `${indoMonths[idx]} ${y}`;
+    };
+
+    const [
+      allPaymentsRaw,
+      allTxnItemsRaw,
+      allExpensesRaw,
+      allDocFeesRaw,
+      allEmpFeesRaw,
+      allPayrollsRaw,
+      allProcsRaw,
+      allInvoicesRaw,
+      allBookingsRaw,
+    ] = await Promise.all([
+      db.select().from(payments),
+      db.select().from(transactionItems),
+      db.select().from(expenseTransactions).where(eq(expenseTransactions.status, 'PAID')),
+      db.select().from(doctorFeeTransactions).where(notInArray(doctorFeeTransactions.status, ['CANCELLED'])),
+      db.select().from(employeeFeeTransactions).where(notInArray(employeeFeeTransactions.status, ['CANCELLED'])),
+      db.select().from(payrolls).where(eq(payrolls.status, 'PAID')),
+      db.select().from(circumcisionProcedures),
+      db.select().from(invoices),
+      db.select().from(bookings),
+    ]);
+
+    const scopedBookings = filterByBranch(allBookingsRaw, branchFilter);
+    const scopedProcs = filterByBranch(allProcsRaw, branchFilter);
+    const scopedInvoices = filterByBranch(allInvoicesRaw, branchFilter);
+    const scopedPayments = filterByBranch(allPaymentsRaw, branchFilter);
+    const scopedExpenses = filterByBranch(allExpensesRaw, branchFilter);
+    const scopedDocFees = filterByBranch(allDocFeesRaw, branchFilter);
+    const scopedEmpFees = filterByBranch(allEmpFeesRaw, branchFilter);
+    const scopedPayrolls = filterByBranch(allPayrollsRaw, branchFilter);
+
+    const bookingMap = new Map(scopedBookings.map(b => [b.id, b]));
+    const invoiceMap = new Map(scopedInvoices.map(i => [i.id, i]));
+    const procByBooking = new Map<number, typeof allProcsRaw[number]>();
+    for (const pr of scopedProcs) {
+      const existing = procByBooking.get(pr.bookingId);
+      if (!existing || (pr.status === 'COMPLETED' && existing.status !== 'COMPLETED')) {
+        procByBooking.set(pr.bookingId, pr);
+      }
+    }
+
+    const monthSet = new Set<string>();
+    const currentYm = new Date().toISOString().slice(0, 7);
+    monthSet.add(currentYm);
+
+    // 1. Recognized Revenue & Deferred DP grouped per month
+    const revByMonth: Record<string, number> = {};
+    const deferredDpByMonth: Record<string, number> = {};
+    for (const pm of scopedPayments) {
+      if (pm.recognitionStatus === 'REFUNDED') continue;
+      const inv = invoiceMap.get(pm.invoiceId);
+      if (!inv || inv.status === 'CANCELLED' || inv.status === 'REFUNDED') continue;
+      const bk = bookingMap.get(inv.bookingId);
+      if (bk && (bk.status === 'CANCELLED' || bk.status === 'NO_SHOW')) continue;
+
+      const proc = bk ? procByBooking.get(bk.id) : undefined;
+      const isCompleted = proc?.status === 'COMPLETED' || bk?.status === 'COMPLETED';
+      const amt = pm.amount || 0;
+
+      if (isCompleted) {
+        const procDate = proc?.procedureDate || bk?.bookingDate || pm.paymentDate || '';
+        const effectiveRecDate = (pm.paymentDate && procDate && pm.paymentDate > procDate) ? pm.paymentDate : procDate;
+        const recMonth = (pm.recognizedPeriodMonth || effectiveRecDate.slice(0, 7)).slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(recMonth)) {
+          monthSet.add(recMonth);
+          revByMonth[recMonth] = (revByMonth[recMonth] || 0) + amt;
+        }
+      } else {
+        const dpMonth = (pm.paymentDate || '').slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(dpMonth)) {
+          monthSet.add(dpMonth);
+          deferredDpByMonth[dpMonth] = (deferredDpByMonth[dpMonth] || 0) + amt;
+        }
+      }
+    }
+
+    // 2. Completed procedures count per month
+    const procCountByMonth: Record<string, number> = {};
+    for (const pr of scopedProcs) {
+      if (pr.status !== 'COMPLETED') continue;
+      const ym = (pr.procedureDate || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        monthSet.add(ym);
+        procCountByMonth[ym] = (procCountByMonth[ym] || 0) + 1;
+      }
+    }
+
+    // 3. Add-on revenue & Add-on HPP per month (HPP paket include = Rp 0)
+    const addonRevByMonth: Record<string, number> = {};
+    const addonHppByMonth: Record<string, number> = {};
+    const matchBranch = (rowBranch?: string | null) => {
+      if (!branchFilter || branchFilter === 'ALL') return true;
+      return (rowBranch || 'PUSAT').toUpperCase() === branchFilter.toUpperCase();
+    };
+    for (const item of allTxnItemsRaw) {
+      if (item.itemType !== 'ADDON') continue;
+      const bk = bookingMap.get(item.bookingId);
+      if (bk && (bk.status === 'CANCELLED' || bk.status === 'NO_SHOW')) continue;
+      const inv = item.invoiceId ? invoiceMap.get(item.invoiceId) : undefined;
+      if (inv && (inv.status === 'CANCELLED' || inv.status === 'REFUNDED')) continue;
+
+      const itemBranch = item.branchCode || bk?.branchCode || inv?.branchCode || 'PUSAT';
+      if (!matchBranch(itemBranch)) continue;
+
+      const proc = bk ? procByBooking.get(bk.id) : undefined;
+      const isCompleted = proc?.status === 'COMPLETED' || bk?.status === 'COMPLETED';
+      if (!isCompleted) continue;
+
+      const effectiveDate =
+        proc?.procedureDate ||
+        item.transactionDate ||
+        (item.deductedAt ? new Date(item.deductedAt).toISOString().split('T')[0] : '') ||
+        bk?.bookingDate ||
+        '';
+      const ym = effectiveDate.slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        monthSet.add(ym);
+        addonRevByMonth[ym] = (addonRevByMonth[ym] || 0) + (item.totalAmount || 0);
+        addonHppByMonth[ym] = (addonHppByMonth[ym] || 0) + ((item.costPriceSnapshot || 0) * (item.quantity || 0));
+      }
+    }
+
+    // 4. Operational Expenses strictly classified by accounting_period (YYYY-MM)
+    const opExpByMonth: Record<string, {
+      total: number;
+      count: number;
+      categories: Record<string, { count: number; amount: number }>;
+      doctorFeeExpenseAmount: number;
+      doctorFeeExpenseCount: number;
+    }> = {};
+
+    for (const e of scopedExpenses) {
+      const ym = (e.accountingPeriod || (e.expenseDate || '').slice(0, 7)).slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+      monthSet.add(ym);
+      if (!opExpByMonth[ym]) {
+        opExpByMonth[ym] = { total: 0, count: 0, categories: {}, doctorFeeExpenseAmount: 0, doctorFeeExpenseCount: 0 };
+      }
+      if (e.categoryName === 'Fee Dokter Khitan') {
+        opExpByMonth[ym].doctorFeeExpenseAmount += e.amount || 0;
+        opExpByMonth[ym].doctorFeeExpenseCount += 1;
+        continue;
+      }
+      const cat = e.categoryName || 'Operasional';
+      opExpByMonth[ym].total += e.amount || 0;
+      opExpByMonth[ym].count += 1;
+      if (!opExpByMonth[ym].categories[cat]) {
+        opExpByMonth[ym].categories[cat] = { count: 0, amount: 0 };
+      }
+      opExpByMonth[ym].categories[cat].count += 1;
+      opExpByMonth[ym].categories[cat].amount += e.amount || 0;
+    }
+
+    // 5. Doctor Fees, Employee Assistant Fees & Paid Payrolls per month
+    const docFeeByMonth: Record<string, number> = {};
+    for (const f of scopedDocFees) {
+      const ym = (f.feeDate || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        monthSet.add(ym);
+        docFeeByMonth[ym] = (docFeeByMonth[ym] || 0) + (f.feeAmount || 0);
+      }
+    }
+
+    const empFeeAndSalaryByMonth: Record<string, number> = {};
+    for (const f of scopedEmpFees) {
+      const ym = (f.procedureDate || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        monthSet.add(ym);
+        empFeeAndSalaryByMonth[ym] = (empFeeAndSalaryByMonth[ym] || 0) + (f.feeAmount || 0);
+      }
+    }
+    for (const p of scopedPayrolls) {
+      const ym = (p.periodMonth || (p.paymentDate || '').slice(0, 7)).slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        monthSet.add(ym);
+        empFeeAndSalaryByMonth[ym] = (empFeeAndSalaryByMonth[ym] || 0) + Math.max(0, (p.netSalary || 0) - (p.patientFeeTotal || 0));
+      }
+    }
+
+    const allMonthsSorted = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+    const availableYears = Array.from(new Set(allMonthsSorted.map(m => m.slice(0, 4)))).sort((a, b) => b.localeCompare(a));
+
+    const filteredMonths = allMonthsSorted.filter(ym => {
+      if (monthFilter && /^\d{4}-\d{2}$/.test(monthFilter)) return ym === monthFilter;
+      if (yearFilter && yearFilter !== 'ALL' && /^\d{4}$/.test(yearFilter)) return ym.startsWith(yearFilter);
+      return true;
+    });
+
+    const months = filteredMonths.map(ym => {
+      const monthlyRevenue = revByMonth[ym] || 0;
+      const addonRevenue = Math.min(monthlyRevenue, addonRevByMonth[ym] || 0);
+      const packageRevenue = Math.max(0, monthlyRevenue - addonRevenue);
+      const addonHpp = addonHppByMonth[ym] || 0;
+      const expBucket = opExpByMonth[ym] || { total: 0, count: 0, categories: {}, doctorFeeExpenseAmount: 0, doctorFeeExpenseCount: 0 };
+      const operatingExpense = expBucket.total;
+      const doctorFees = docFeeByMonth[ym] || 0;
+      const employeeFeesAndSalaries = empFeeAndSalaryByMonth[ym] || 0;
+      const revenueAfterOperatingExpense = monthlyRevenue - operatingExpense;
+      const totalAllBeban = operatingExpense + doctorFees + employeeFeesAndSalaries + addonHpp;
+      const netProfit = monthlyRevenue - totalAllBeban;
+
+      const categoryBreakdown = Object.entries(expBucket.categories)
+        .map(([categoryName, stats]) => ({
+          categoryName,
+          count: stats.count,
+          amount: stats.amount,
+        }))
+        .sort((a, b) => b.amount - a.amount);
+
+      return {
+        periodMonth: ym,
+        monthLabel: formatMonthLabel(ym),
+        completedProceduresCount: procCountByMonth[ym] || 0,
+        monthlyRevenue,
+        packageRevenue,
+        addonRevenue,
+        deferredDpAmount: deferredDpByMonth[ym] || 0,
+        operatingExpense,
+        expenseCount: expBucket.count,
+        doctorFeeExpenseAmount: expBucket.doctorFeeExpenseAmount,
+        doctorFeeExpenseCount: expBucket.doctorFeeExpenseCount,
+        doctorFees,
+        employeeFeesAndSalaries,
+        addonHpp,
+        revenueAfterOperatingExpense,
+        totalAllBeban,
+        netProfit,
+        categoryBreakdown,
+      };
+    });
+
+    const totals = months.reduce(
+      (acc, m) => {
+        acc.completedProceduresCount += m.completedProceduresCount;
+        acc.monthlyRevenue += m.monthlyRevenue;
+        acc.deferredDpAmount += m.deferredDpAmount;
+        acc.operatingExpense += m.operatingExpense;
+        acc.expenseCount += m.expenseCount;
+        acc.doctorFees += m.doctorFees;
+        acc.employeeFeesAndSalaries += m.employeeFeesAndSalaries;
+        acc.addonHpp += m.addonHpp;
+        acc.revenueAfterOperatingExpense += m.revenueAfterOperatingExpense;
+        acc.totalAllBeban += m.totalAllBeban;
+        acc.netProfit += m.netProfit;
+        return acc;
+      },
+      {
+        completedProceduresCount: 0,
+        monthlyRevenue: 0,
+        deferredDpAmount: 0,
+        operatingExpense: 0,
+        expenseCount: 0,
+        doctorFees: 0,
+        employeeFeesAndSalaries: 0,
+        addonHpp: 0,
+        revenueAfterOperatingExpense: 0,
+        totalAllBeban: 0,
+        netProfit: 0,
+      }
+    );
+
+    res.json({
+      branchCode: branchFilter,
+      year: yearFilter || 'ALL',
+      availableYears,
+      months,
+      totals,
+    });
+  } catch (err: any) {
+    console.error('Error in monthly expense report:', err);
+    res.status(500).json({ error: 'Gagal menyusun klasifikasi beban operasional per bulan' });
   }
 });
 
