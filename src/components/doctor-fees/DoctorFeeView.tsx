@@ -5,9 +5,50 @@ import {
   UserCheck, AlertCircle, ShieldCheck, ArrowUpRight, Plus,
   FileText, Trash2, X, Sparkles, User, Calendar, Tag,
   Settings, RefreshCw, Layers, Search, Save, Edit3, Sliders,
-  Check, Activity, Award, CreditCard, ChevronRight
+  Check, Activity, Award, CreditCard, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { DoctorFeeTransaction, DoctorMethodFeeRule, PatientConditionType } from '../../types';
+
+const INDO_MONTHS = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+const INDO_MONTHS_SHORT = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+  'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'
+];
+
+const getFeePeriodMonth = (fee: Pick<DoctorFeeTransaction, 'feeDate' | 'feeNumber'>): string => {
+  const dateStr = (fee.feeDate || '').trim();
+  if (/^\d{4}-\d{2}/.test(dateStr)) {
+    return dateStr.slice(0, 7);
+  }
+  const numStr = (fee.feeNumber || '').trim();
+  const numMatch = numStr.match(/(20\d{2})(0[1-9]|1[0-2])\d{2}/);
+  if (numMatch) {
+    return `${numMatch[1]}-${numMatch[2]}`;
+  }
+  return 'TANPA-PERIODE';
+};
+
+const formatMonthLabel = (ym: string): string => {
+  if (ym === 'ALL') return 'Semua Bulan';
+  const match = ym.match(/^(\d{4})-(\d{2})$/);
+  if (!match) return 'Periode Lainnya';
+  const year = match[1];
+  const monthIdx = Number(match[2]) - 1;
+  return `${INDO_MONTHS[monthIdx] || match[2]} ${year}`;
+};
+
+const formatMonthShort = (ym: string): string => {
+  if (ym === 'ALL') return 'Semua Bulan';
+  const match = ym.match(/^(\d{4})-(\d{2})$/);
+  if (!match) return 'Lainnya';
+  const year = match[1];
+  const monthIdx = Number(match[2]) - 1;
+  return `${INDO_MONTHS_SHORT[monthIdx] || match[2]} ${year}`;
+};
 
 export const DoctorFeeView: React.FC = () => {
   const { 
@@ -33,7 +74,9 @@ export const DoctorFeeView: React.FC = () => {
   // Active Main View Tab: 'TRANSACTIONS' | 'METHOD_RATES' | 'DOCTOR_SUMMARY'
   const [activeTab, setActiveTab] = useState<'TRANSACTIONS' | 'METHOD_RATES' | 'DOCTOR_SUMMARY'>('TRANSACTIONS');
 
-  // Filters for Transactions
+  // Filters for Transactions & Monthly Qualification
+  const [selectedMonthFilter, setSelectedMonthFilter] = useState<string>('ALL'); // 'ALL' | 'YYYY-MM'
+  const [groupTransactionsByMonth, setGroupTransactionsByMonth] = useState<boolean>(true);
   const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string>('ALL');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('ALL');
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<'ALL' | 'PROCEDURE' | 'MANUAL_ADDITIONAL'>('ALL');
@@ -78,6 +121,7 @@ export const DoctorFeeView: React.FC = () => {
   const [isBatchPayModalOpen, setIsBatchPayModalOpen] = useState(false);
   const [isSubmittingBatchPay, setIsSubmittingBatchPay] = useState(false);
   const [batchPayDoctorId, setBatchPayDoctorId] = useState<number>(doctors[0]?.id || 1);
+  const [batchPayMonthFilter, setBatchPayMonthFilter] = useState<string>('ALL');
   const [batchPaymentMethod, setBatchPaymentMethod] = useState<'TRANSFER' | 'CASH'>('TRANSFER');
   const [batchPaymentNotes, setBatchPaymentNotes] = useState('');
 
@@ -112,14 +156,14 @@ export const DoctorFeeView: React.FC = () => {
     return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val || 0);
   };
 
-  // ---------------- FILTERED TRANSACTIONS ----------------
-  const filteredFees = useMemo(() => {
+  // ---------------- AVAILABLE MONTHS & MONTHLY CLASSIFICATION ----------------
+  const baseAttributeFilteredFees = useMemo(() => {
     return doctorFees.filter((f) => {
       const matchesDoctor = selectedDoctorFilter === 'ALL' || String(f.doctorId) === selectedDoctorFilter;
       const matchesStatus = selectedStatusFilter === 'ALL' ? f.status !== 'CANCELLED' : f.status === selectedStatusFilter;
-      const matchesType = selectedTypeFilter === 'ALL' || 
+      const matchesType = selectedTypeFilter === 'ALL' ||
         (selectedTypeFilter === 'MANUAL_ADDITIONAL' ? f.feeType === 'MANUAL_ADDITIONAL' : f.feeType !== 'MANUAL_ADDITIONAL');
-      
+
       let matchesMethod = true;
       if (selectedMethodFilter !== 'ALL') {
         const itemMethod = (f.methodName || f.packageName || '').toLowerCase();
@@ -130,9 +174,182 @@ export const DoctorFeeView: React.FC = () => {
     });
   }, [doctorFees, selectedDoctorFilter, selectedStatusFilter, selectedTypeFilter, selectedMethodFilter]);
 
+  const availableMonths = useMemo(() => {
+    const monthSet = new Set<string>();
+    doctorFees.forEach((f) => {
+      if (f.status === 'CANCELLED') return;
+      const ym = getFeePeriodMonth(f);
+      if (ym !== 'TANPA-PERIODE') monthSet.add(ym);
+    });
+    if (monthSet.size === 0) {
+      monthSet.add(new Date().toISOString().slice(0, 7));
+    }
+    return Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+  }, [doctorFees]);
+
+  const monthlySummaries = useMemo(() => {
+    const map: Record<string, {
+      month: string;
+      label: string;
+      shortLabel: string;
+      totalCount: number;
+      procedureCount: number;
+      manualCount: number;
+      doctorIds: Set<number>;
+      totalAmount: number;
+      manualAmount: number;
+      pendingAmount: number;
+      pendingCount: number;
+      approvedAmount: number;
+      approvedCount: number;
+      paidAmount: number;
+      paidCount: number;
+    }> = {};
+
+    baseAttributeFilteredFees.forEach((f) => {
+      const ym = getFeePeriodMonth(f);
+      if (!map[ym]) {
+        map[ym] = {
+          month: ym,
+          label: formatMonthLabel(ym),
+          shortLabel: formatMonthShort(ym),
+          totalCount: 0,
+          procedureCount: 0,
+          manualCount: 0,
+          doctorIds: new Set<number>(),
+          totalAmount: 0,
+          manualAmount: 0,
+          pendingAmount: 0,
+          pendingCount: 0,
+          approvedAmount: 0,
+          approvedCount: 0,
+          paidAmount: 0,
+          paidCount: 0,
+        };
+      }
+      const entry = map[ym];
+      entry.totalCount += 1;
+      entry.totalAmount += f.feeAmount;
+      entry.doctorIds.add(f.doctorId);
+
+      if (f.feeType === 'MANUAL_ADDITIONAL') {
+        entry.manualCount += 1;
+        entry.manualAmount += f.feeAmount;
+      } else {
+        entry.procedureCount += 1;
+      }
+
+      if (f.status === 'PENDING') {
+        entry.pendingAmount += f.feeAmount;
+        entry.pendingCount += 1;
+      } else if (f.status === 'APPROVED') {
+        entry.approvedAmount += f.feeAmount;
+        entry.approvedCount += 1;
+      } else if (f.status === 'PAID') {
+        entry.paidAmount += f.feeAmount;
+        entry.paidCount += 1;
+      }
+    });
+
+    return Object.values(map)
+      .sort((a, b) => {
+        if (a.month === 'TANPA-PERIODE') return 1;
+        if (b.month === 'TANPA-PERIODE') return -1;
+        return b.month.localeCompare(a.month);
+      })
+      .map((item) => ({
+        ...item,
+        doctorCount: item.doctorIds.size,
+      }));
+  }, [baseAttributeFilteredFees]);
+
+  // ---------------- FILTERED TRANSACTIONS ----------------
+  const filteredFees = useMemo(() => {
+    const rows = baseAttributeFilteredFees.filter((f) => {
+      if (selectedMonthFilter === 'ALL') return true;
+      return getFeePeriodMonth(f) === selectedMonthFilter;
+    });
+    return [...rows].sort((a, b) => {
+      const dateCmp = (b.feeDate || '').localeCompare(a.feeDate || '');
+      if (dateCmp !== 0) return dateCmp;
+      return b.id - a.id;
+    });
+  }, [baseAttributeFilteredFees, selectedMonthFilter]);
+
+  const groupedFilteredFees = useMemo(() => {
+    const groups: Record<string, {
+      month: string;
+      label: string;
+      items: DoctorFeeTransaction[];
+      totalAmount: number;
+      pendingAmount: number;
+      approvedAmount: number;
+      paidAmount: number;
+      doctorCount: number;
+    }> = {};
+
+    filteredFees.forEach((f) => {
+      const ym = getFeePeriodMonth(f);
+      if (!groups[ym]) {
+        groups[ym] = {
+          month: ym,
+          label: formatMonthLabel(ym),
+          items: [],
+          totalAmount: 0,
+          pendingAmount: 0,
+          approvedAmount: 0,
+          paidAmount: 0,
+          doctorCount: 0,
+        };
+      }
+      groups[ym].items.push(f);
+      groups[ym].totalAmount += f.feeAmount;
+      if (f.status === 'PENDING') groups[ym].pendingAmount += f.feeAmount;
+      if (f.status === 'APPROVED') groups[ym].approvedAmount += f.feeAmount;
+      if (f.status === 'PAID') groups[ym].paidAmount += f.feeAmount;
+    });
+
+    return Object.values(groups)
+      .sort((a, b) => {
+        if (a.month === 'TANPA-PERIODE') return 1;
+        if (b.month === 'TANPA-PERIODE') return -1;
+        return b.month.localeCompare(a.month);
+      })
+      .map((g) => ({
+        ...g,
+        doctorCount: new Set(g.items.map((item) => item.doctorId)).size,
+      }));
+  }, [filteredFees]);
+
+  const handleStepMonth = (direction: 'prev' | 'next') => {
+    if (availableMonths.length === 0) return;
+    if (selectedMonthFilter === 'ALL') {
+      setSelectedMonthFilter(direction === 'prev' ? availableMonths[0] : availableMonths[availableMonths.length - 1]);
+      return;
+    }
+    const idx = availableMonths.indexOf(selectedMonthFilter);
+    if (idx === -1) {
+      setSelectedMonthFilter('ALL');
+      return;
+    }
+    // availableMonths is sorted descending (newest at index 0)
+    if (direction === 'prev') {
+      if (idx + 1 < availableMonths.length) {
+        setSelectedMonthFilter(availableMonths[idx + 1]);
+      } else {
+        setSelectedMonthFilter('ALL');
+      }
+    } else {
+      if (idx - 1 >= 0) {
+        setSelectedMonthFilter(availableMonths[idx - 1]);
+      } else {
+        setSelectedMonthFilter('ALL');
+      }
+    }
+  };
+
   // Aggregates for Transaction Summary
   const totalAllFees = filteredFees.reduce((acc, curr) => acc + curr.feeAmount, 0);
-  const procedureFees = filteredFees.filter(f => f.feeType !== 'MANUAL_ADDITIONAL');
   const manualAdditionalFees = filteredFees.filter(f => f.feeType === 'MANUAL_ADDITIONAL');
   const manualTotal = manualAdditionalFees.reduce((acc, curr) => acc + curr.feeAmount, 0);
   const pendingTotal = filteredFees.filter(f => f.status === 'PENDING').reduce((acc, curr) => acc + curr.feeAmount, 0);
@@ -184,10 +401,14 @@ export const DoctorFeeView: React.FC = () => {
     return groups;
   }, [filteredMethodRules]);
 
-  // ---------------- DOCTOR SUMMARY RECAP ----------------
+  // ---------------- DOCTOR SUMMARY RECAP (RESPECTS MONTH QUALIFICATION) ----------------
   const doctorSummaries = useMemo(() => {
     return doctors.map(doc => {
-      const docFees = doctorFees.filter(f => f.doctorId === doc.id && f.status !== 'CANCELLED');
+      const allDocFees = doctorFees.filter(f => f.doctorId === doc.id && f.status !== 'CANCELLED');
+      const docFees = selectedMonthFilter === 'ALL'
+        ? allDocFees
+        : allDocFees.filter(f => getFeePeriodMonth(f) === selectedMonthFilter);
+
       const totalAmount = docFees.reduce((sum, f) => sum + f.feeAmount, 0);
       const pendingAmount = docFees.filter(f => f.status === 'PENDING').reduce((sum, f) => sum + f.feeAmount, 0);
       const approvedAmount = docFees.filter(f => f.status === 'APPROVED').reduce((sum, f) => sum + f.feeAmount, 0);
@@ -196,12 +417,38 @@ export const DoctorFeeView: React.FC = () => {
       // Method counts
       const methodBreakdown: Record<string, { count: number; total: number }> = {};
       docFees.forEach(f => {
-        const key = f.feeType === 'MANUAL_ADDITIONAL' 
+        const key = f.feeType === 'MANUAL_ADDITIONAL'
           ? (f.title || 'Fee Tambahan Manual')
           : `${f.methodName || f.packageName || 'Tindakan'} (${f.patientCondition || 'Standar'} - ${f.serviceType || 'Reguler'})`;
         if (!methodBreakdown[key]) methodBreakdown[key] = { count: 0, total: 0 };
         methodBreakdown[key].count++;
         methodBreakdown[key].total += f.feeAmount;
+      });
+
+      // Monthly breakdown for this doctor (from all months)
+      const monthlyMap: Record<string, { month: string; label: string; count: number; total: number; unpaid: number }> = {};
+      allDocFees.forEach(f => {
+        const ym = getFeePeriodMonth(f);
+        if (!monthlyMap[ym]) {
+          monthlyMap[ym] = {
+            month: ym,
+            label: formatMonthShort(ym),
+            count: 0,
+            total: 0,
+            unpaid: 0,
+          };
+        }
+        monthlyMap[ym].count += 1;
+        monthlyMap[ym].total += f.feeAmount;
+        if (f.status === 'PENDING' || f.status === 'APPROVED') {
+          monthlyMap[ym].unpaid += f.feeAmount;
+        }
+      });
+
+      const monthlyBreakdown = Object.values(monthlyMap).sort((a, b) => {
+        if (a.month === 'TANPA-PERIODE') return 1;
+        if (b.month === 'TANPA-PERIODE') return -1;
+        return b.month.localeCompare(a.month);
       });
 
       return {
@@ -213,9 +460,10 @@ export const DoctorFeeView: React.FC = () => {
         paidAmount,
         unpaidCount: docFees.filter(f => f.status === 'APPROVED' || f.status === 'PENDING').length,
         methodBreakdown,
+        monthlyBreakdown,
       };
     });
-  }, [doctors, doctorFees]);
+  }, [doctors, doctorFees, selectedMonthFilter]);
 
   // Handlers
   const handleUpdateStatus = async (feeId: number, status: 'APPROVED' | 'PAID' | 'CANCELLED') => {
@@ -457,18 +705,26 @@ export const DoctorFeeView: React.FC = () => {
     await deleteDoctorMethodFeeRule(ruleId);
   };
 
-  const handleOpenBatchPayModal = (docId?: number) => {
+  const handleOpenBatchPayModal = (docId?: number, monthOverride?: string) => {
     if (docId) setBatchPayDoctorId(docId);
+    setBatchPayMonthFilter(monthOverride ?? selectedMonthFilter);
     setIsBatchPayModalOpen(true);
   };
 
   const handleExecuteBatchPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    const docFeesToPay = doctorFees.filter(f => f.doctorId === batchPayDoctorId && (f.status === 'APPROVED' || f.status === 'PENDING'));
+    const docFeesToPay = doctorFees.filter(f => {
+      const matchesDoc = f.doctorId === batchPayDoctorId && (f.status === 'APPROVED' || f.status === 'PENDING');
+      if (!matchesDoc) return false;
+      if (batchPayMonthFilter === 'ALL') return true;
+      return getFeePeriodMonth(f) === batchPayMonthFilter;
+    });
     if (docFeesToPay.length === 0) {
-      showToast('Tidak ada fee berstatus PENDING/APPROVED untuk dicairkan bagi dokter ini', 'error');
+      showToast('Tidak ada fee berstatus PENDING/APPROVED untuk dicairkan pada dokter & bulan yang dipilih', 'error');
       return;
     }
+
+    const periodLabel = batchPayMonthFilter === 'ALL' ? 'semua bulan' : `periode ${formatMonthLabel(batchPayMonthFilter)}`;
 
     try {
       setIsSubmittingBatchPay(true);
@@ -478,7 +734,7 @@ export const DoctorFeeView: React.FC = () => {
         feeIds,
         paymentMethod: batchPaymentMethod,
         paymentDate: new Date().toISOString().slice(0, 10),
-        notes: batchPaymentNotes.trim() || `Pencairan batch ${feeIds.length} tindakan dokter`,
+        notes: batchPaymentNotes.trim() || `Pencairan batch ${feeIds.length} tindakan dokter (${periodLabel})`,
       });
 
       if (res.success) {
@@ -602,10 +858,97 @@ export const DoctorFeeView: React.FC = () => {
       {/* ================= TAB 1: TRANSACTIONS & REKAP ================= */}
       {activeTab === 'TRANSACTIONS' && (
         <div className="space-y-4">
+          {/* Monthly Period Selector Banner */}
+          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 bg-sky-50 border border-sky-100 rounded-xl text-sky-700 shrink-0">
+                <Calendar className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                    Kualifikasi & Pengelompokan Per Bulan
+                  </span>
+                  <span className="px-2 py-0.5 bg-sky-100 text-sky-800 text-[10px] font-black rounded-md uppercase">
+                    {selectedMonthFilter === 'ALL'
+                      ? `${monthlySummaries.length} Periode Bulan`
+                      : formatMonthLabel(selectedMonthFilter)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                  Pilih bulan untuk melihat klasifikasi komisi dokter per periode, atau tampilkan semua bulan secara berkelompok.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => handleStepMonth('prev')}
+                  className="p-1.5 rounded-lg hover:bg-white hover:shadow-xs text-slate-600 cursor-pointer transition-all"
+                  title="Bulan Sebelumnya"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <select
+                  value={selectedMonthFilter}
+                  onChange={(e) => setSelectedMonthFilter(e.target.value)}
+                  className="py-1 px-2.5 bg-transparent text-xs font-black text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="ALL">Semua Bulan (Dikelompokkan)</option>
+                  {availableMonths.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {formatMonthLabel(ym)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleStepMonth('next')}
+                  className="p-1.5 rounded-lg hover:bg-white hover:shadow-xs text-slate-600 cursor-pointer transition-all"
+                  title="Bulan Berikutnya"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {selectedMonthFilter === 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setGroupTransactionsByMonth((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                    groupTransactionsByMonth
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>{groupTransactionsByMonth ? 'Kelompokkan Per Bulan: AKTIF' : 'Tampilan Daftar Datar'}</span>
+                </button>
+              )}
+
+              {selectedMonthFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonthFilter('ALL')}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-black transition-colors cursor-pointer"
+                >
+                  Semua Bulan
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Summary Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 shadow-xs">
-              <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Semua Fee</div>
+              <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between gap-1">
+                <span>Total Semua Fee</span>
+                <span className="text-[9px] font-black text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded">
+                  {selectedMonthFilter === 'ALL' ? 'SEMUA' : formatMonthShort(selectedMonthFilter)}
+                </span>
+              </div>
               <div className="text-lg sm:text-xl font-black text-slate-900 mt-1">{formatRupiah(totalAllFees)}</div>
               <div className="text-[10px] font-bold text-slate-400 mt-0.5">{filteredFees.length} Item Transaksi</div>
             </div>
@@ -637,6 +980,88 @@ export const DoctorFeeView: React.FC = () => {
               <div className="text-[10px] font-bold text-slate-400 mt-0.5">Telah dibayarkan</div>
             </div>
           </div>
+
+          {/* Monthly Qualification Recap Strip / Table */}
+          {monthlySummaries.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-sky-600" />
+                  <span className="text-xs font-black text-slate-800 uppercase tracking-wide">
+                    Rekapitulasi Klasifikasi Fee Dokter Per Bulan
+                  </span>
+                </div>
+                <span className="text-[11px] font-medium text-slate-500">
+                  Klik salah satu bulan untuk memfilter rincian transaksi periode tersebut
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-white text-slate-400 uppercase text-[10px] font-black border-b border-slate-100">
+                    <tr>
+                      <th className="py-2 px-3.5">Periode Bulan</th>
+                      <th className="py-2 px-3 text-center">Jml Tindakan</th>
+                      <th className="py-2 px-3 text-center">Dokter Aktif</th>
+                      <th className="py-2 px-3 text-right">Pending</th>
+                      <th className="py-2 px-3 text-right">Approved</th>
+                      <th className="py-2 px-3 text-right">Paid (Lunas)</th>
+                      <th className="py-2 px-3.5 text-right">Total Fee Bulan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {monthlySummaries.map((m) => {
+                      const isSelected = selectedMonthFilter === m.month;
+                      return (
+                        <tr
+                          key={m.month}
+                          onClick={() => setSelectedMonthFilter(isSelected ? 'ALL' : m.month)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected ? 'bg-sky-50/90 hover:bg-sky-100/70' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <td className="py-2 px-3.5">
+                            <div className="flex items-center gap-2">
+                              <span className={`font-black ${isSelected ? 'text-sky-800' : 'text-slate-900'}`}>
+                                {m.label}
+                              </span>
+                              {isSelected && (
+                                <span className="px-1.5 py-0.5 bg-sky-600 text-white text-[9px] font-black rounded uppercase">
+                                  Terpilih
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-center font-bold text-slate-700">
+                            {m.totalCount}
+                            {m.manualCount > 0 && (
+                              <span className="ml-1 text-[10px] text-purple-600 font-bold">
+                                ({m.manualCount} manual)
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-center font-bold text-slate-600">
+                            {m.doctorCount} dokter
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-amber-600">
+                            {formatRupiah(m.pendingAmount)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-sky-700">
+                            {formatRupiah(m.approvedAmount)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700">
+                            {formatRupiah(m.paidAmount)}
+                          </td>
+                          <td className="py-2 px-3.5 text-right font-mono font-black text-slate-900">
+                            {formatRupiah(m.totalAmount)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Filters Bar */}
           <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
@@ -710,7 +1135,7 @@ export const DoctorFeeView: React.FC = () => {
             </button>
           </div>
 
-          {/* Fee Transactions Table */}
+          {/* Fee Transactions Table (Grouped Per Month or Flat) */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -731,149 +1156,203 @@ export const DoctorFeeView: React.FC = () => {
                       <td colSpan={7} className="py-10 text-center text-slate-400 font-medium">
                         <div className="flex flex-col items-center justify-center gap-2">
                           <Stethoscope className="w-8 h-8 text-slate-300" />
-                          <span>Tidak ada transaksi fee dokter yang cocok dengan filter.</span>
+                          <span>Tidak ada transaksi fee dokter yang cocok dengan filter bulan/kriteria ini.</span>
                         </div>
                       </td>
                     </tr>
                   ) : (
-                    filteredFees.map((fee) => {
-                      const isManual = fee.feeType === 'MANUAL_ADDITIONAL';
-                      const condBadge = CONDITION_BADGES[fee.patientCondition || 'STANDAR'] || CONDITION_BADGES['STANDAR'];
-                      return (
-                        <tr key={fee.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-2.5 px-3">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono font-black text-sky-800 text-xs">{fee.feeNumber}</span>
-                              {isManual && (
-                                <span className="px-1.5 py-0.5 bg-purple-100 text-purple-700 text-[9px] font-black rounded uppercase">
-                                  MANUAL
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-slate-400 font-medium mt-0.5">{fee.feeDate}</div>
-                          </td>
-
-                          <td className="py-2.5 px-3">
-                            <div className="font-bold text-slate-900 text-xs">{fee.doctorName}</div>
-                            <div className="text-[10px] text-slate-400">{fee.branchCode || 'PUSAT'}</div>
-                          </td>
-
-                          <td className="py-2.5 px-3">
-                            {isManual ? (
-                              <div>
-                                <div className="font-black text-purple-900 text-xs flex items-center gap-1">
-                                  <Sparkles className="w-3 h-3 text-purple-500 inline shrink-0" />
-                                  <span>{fee.title || 'Fee Tambahan / Insentif'}</span>
-                                </div>
-                                {fee.patientName && (
-                                  <div className="text-[11px] text-slate-500 font-medium mt-0.5">
-                                    Pasien: {fee.patientName}
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <div>
-                                <div className="font-bold text-slate-900 text-xs">{fee.patientName}</div>
-                                <div className="text-[11px] text-slate-500 font-mono">
-                                  {fee.rmNumber || (fee.bookingNumber ? `Booking: ${fee.bookingNumber}` : '-')}
-                                </div>
-                              </div>
-                            )}
-                          </td>
-
-                          <td className="py-2.5 px-3">
-                            {isManual ? (
-                              <div className="text-xs text-slate-600 italic">
-                                {fee.notes || 'Input insentif manual administrasi'}
-                              </div>
-                            ) : (
-                              <div className="space-y-1">
-                                <div className="font-bold text-slate-800 text-xs flex items-center gap-1">
-                                  <Sparkles className="w-3 h-3 text-indigo-500 inline shrink-0" />
-                                  <span>{fee.methodName || fee.packageName || 'Metode Khitan'}</span>
-                                </div>
-                                <div className="flex items-center gap-1 flex-wrap">
-                                  {fee.patientCondition && (
-                                    <span className={`px-2 py-0.5 rounded text-[10px] font-black border uppercase ${condBadge.bg} ${condBadge.text} ${condBadge.border}`}>
-                                      {condBadge.label}
+                    (groupTransactionsByMonth || selectedMonthFilter !== 'ALL'
+                      ? groupedFilteredFees
+                      : [{
+                          month: 'FLAT',
+                          label: 'Semua Periode',
+                          items: filteredFees,
+                          totalAmount: totalAllFees,
+                          pendingAmount: pendingTotal,
+                          approvedAmount: approvedTotal,
+                          paidAmount: paidTotal,
+                          doctorCount: new Set(filteredFees.map((f) => f.doctorId)).size,
+                        }]
+                    ).map((group) => (
+                      <React.Fragment key={group.month}>
+                        {group.month !== 'FLAT' && (
+                          <tr className="bg-sky-50/90 border-y border-sky-200/80">
+                            <td colSpan={7} className="py-2 px-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-sky-700 text-white rounded-lg text-[11px] font-black uppercase tracking-wide">
+                                    <Calendar className="w-3 h-3" />
+                                    {group.label}
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-700">
+                                    {group.items.length} Tindakan · {group.doctorCount} Dokter
+                                  </span>
+                                  {group.pendingAmount > 0 && (
+                                    <span className="px-2 py-0.5 bg-amber-100 text-amber-800 rounded text-[10px] font-black">
+                                      Pending: {formatRupiah(group.pendingAmount)}
                                     </span>
                                   )}
-                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                    fee.serviceType === 'VIP' || fee.categoryCode === 'VIP'
-                                      ? 'bg-amber-100 text-amber-900 font-black border border-amber-200'
-                                      : 'bg-slate-100 text-slate-700'
-                                  }`}>
-                                    {fee.serviceType || fee.categoryCode || 'REGULER'}
+                                  {group.approvedAmount > 0 && (
+                                    <span className="px-2 py-0.5 bg-sky-100 text-sky-800 rounded text-[10px] font-black">
+                                      Approved: {formatRupiah(group.approvedAmount)}
+                                    </span>
+                                  )}
+                                  {group.paidAmount > 0 && (
+                                    <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[10px] font-black">
+                                      Paid: {formatRupiah(group.paidAmount)}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[11px] font-bold text-slate-500 uppercase">Subtotal Bulan:</span>
+                                  <span className="font-mono font-black text-sky-900 text-xs sm:text-sm">
+                                    {formatRupiah(group.totalAmount)}
                                   </span>
                                 </div>
                               </div>
-                            )}
-                          </td>
+                            </td>
+                          </tr>
+                        )}
+                        {group.items.map((fee) => {
+                          const isManual = fee.feeType === 'MANUAL_ADDITIONAL';
+                          const condBadge = CONDITION_BADGES[fee.patientCondition || 'STANDAR'] || CONDITION_BADGES['STANDAR'];
+                          return (
+                            <tr key={fee.id} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono font-black text-sky-800 text-xs">{fee.feeNumber}</span>
+                                  {isManual && (
+                                    <span className="px-1.5 py-0.5 bg-purple-100 text-purple-700 text-[9px] font-black rounded uppercase">
+                                      MANUAL
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-400 font-medium mt-0.5">{fee.feeDate}</div>
+                              </td>
 
-                          <td className="py-2.5 px-3 font-mono font-black text-emerald-700 text-xs sm:text-sm">
-                            {formatRupiah(fee.feeAmount)}
-                          </td>
+                              <td className="py-2.5 px-3">
+                                <div className="font-bold text-slate-900 text-xs">{fee.doctorName}</div>
+                                <div className="text-[10px] text-slate-400">{fee.branchCode || 'PUSAT'}</div>
+                              </td>
 
-                          <td className="py-2.5 px-3 text-center">
-                            <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                              fee.status === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
-                              fee.status === 'APPROVED' ? 'bg-sky-100 text-sky-800' :
-                              fee.status === 'PENDING' ? 'bg-amber-100 text-amber-800' :
-                              'bg-slate-100 text-slate-700'
-                            }`}>
-                              {fee.status}
-                            </span>
-                          </td>
+                              <td className="py-2.5 px-3">
+                                {isManual ? (
+                                  <div>
+                                    <div className="font-black text-purple-900 text-xs flex items-center gap-1">
+                                      <Sparkles className="w-3 h-3 text-purple-500 inline shrink-0" />
+                                      <span>{fee.title || 'Fee Tambahan / Insentif'}</span>
+                                    </div>
+                                    {fee.patientName && (
+                                      <div className="text-[11px] text-slate-500 font-medium mt-0.5">
+                                        Pasien: {fee.patientName}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div>
+                                    <div className="font-bold text-slate-900 text-xs">{fee.patientName}</div>
+                                    <div className="text-[11px] text-slate-500 font-mono">
+                                      {fee.rmNumber || (fee.bookingNumber ? `Booking: ${fee.bookingNumber}` : '-')}
+                                    </div>
+                                  </div>
+                                )}
+                              </td>
 
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              {fee.status === 'PENDING' && (
-                                <button
-                                  disabled={processingFeeId === fee.id}
-                                  onClick={() => handleUpdateStatus(fee.id, 'APPROVED')}
-                                  className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer transition-all shadow-xs"
-                                >
-                                  {processingFeeId === fee.id ? '...' : 'Approve'}
-                                </button>
-                              )}
-                              {fee.status === 'APPROVED' && (
-                                <button
-                                  disabled={processingFeeId === fee.id}
-                                  onClick={() => handleUpdateStatus(fee.id, 'PAID')}
-                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer transition-all shadow-xs"
-                                >
-                                  {processingFeeId === fee.id ? '...' : 'Cairkan'}
-                                </button>
-                              )}
-                              {fee.status === 'PAID' && (
-                                <span className="text-xs font-bold text-emerald-600">Lunas</span>
-                              )}
+                              <td className="py-2.5 px-3">
+                                {isManual ? (
+                                  <div className="text-xs text-slate-600 italic">
+                                    {fee.notes || 'Input insentif manual administrasi'}
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1">
+                                    <div className="font-bold text-slate-800 text-xs flex items-center gap-1">
+                                      <Sparkles className="w-3 h-3 text-indigo-500 inline shrink-0" />
+                                      <span>{fee.methodName || fee.packageName || 'Metode Khitan'}</span>
+                                    </div>
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      {fee.patientCondition && (
+                                        <span className={`px-2 py-0.5 rounded text-[10px] font-black border uppercase ${condBadge.bg} ${condBadge.text} ${condBadge.border}`}>
+                                          {condBadge.label}
+                                        </span>
+                                      )}
+                                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                        fee.serviceType === 'VIP' || fee.categoryCode === 'VIP'
+                                          ? 'bg-amber-100 text-amber-900 font-black border border-amber-200'
+                                          : 'bg-slate-100 text-slate-700'
+                                      }`}>
+                                        {fee.serviceType || fee.categoryCode || 'REGULER'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                              </td>
 
-                              {fee.status !== 'PAID' && fee.status !== 'CANCELLED' && isOwnerOrSuperAdmin && (
-                                <>
-                                  <button
-                                    onClick={() => handleOpenEditFee(fee)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
-                                    title="Edit Fee Dokter (Khusus Owner / Super Admin)"
-                                  >
-                                    <Edit3 className="w-3 h-3" />
-                                    <span>Edit</span>
-                                  </button>
-                                  <button
-                                    onClick={() => handleOpenDeleteFee(fee)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
-                                    title="Hapus Fee Dokter (Khusus Owner / Super Admin)"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                    <span>Hapus</span>
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
+                              <td className="py-2.5 px-3 font-mono font-black text-emerald-700 text-xs sm:text-sm">
+                                {formatRupiah(fee.feeAmount)}
+                              </td>
+
+                              <td className="py-2.5 px-3 text-center">
+                                <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                                  fee.status === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
+                                  fee.status === 'APPROVED' ? 'bg-sky-100 text-sky-800' :
+                                  fee.status === 'PENDING' ? 'bg-amber-100 text-amber-800' :
+                                  'bg-slate-100 text-slate-700'
+                                }`}>
+                                  {fee.status}
+                                </span>
+                              </td>
+
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {fee.status === 'PENDING' && (
+                                    <button
+                                      disabled={processingFeeId === fee.id}
+                                      onClick={() => handleUpdateStatus(fee.id, 'APPROVED')}
+                                      className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer transition-all shadow-xs"
+                                    >
+                                      {processingFeeId === fee.id ? '...' : 'Approve'}
+                                    </button>
+                                  )}
+                                  {fee.status === 'APPROVED' && (
+                                    <button
+                                      disabled={processingFeeId === fee.id}
+                                      onClick={() => handleUpdateStatus(fee.id, 'PAID')}
+                                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-black uppercase tracking-wider cursor-pointer transition-all shadow-xs"
+                                    >
+                                      {processingFeeId === fee.id ? '...' : 'Cairkan'}
+                                    </button>
+                                  )}
+                                  {fee.status === 'PAID' && (
+                                    <span className="text-xs font-bold text-emerald-600">Lunas</span>
+                                  )}
+
+                                  {fee.status !== 'PAID' && fee.status !== 'CANCELLED' && isOwnerOrSuperAdmin && (
+                                    <>
+                                      <button
+                                        onClick={() => handleOpenEditFee(fee)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
+                                        title="Edit Fee Dokter (Khusus Owner / Super Admin)"
+                                      >
+                                        <Edit3 className="w-3 h-3" />
+                                        <span>Edit</span>
+                                      </button>
+                                      <button
+                                        onClick={() => handleOpenDeleteFee(fee)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
+                                        title="Hapus Fee Dokter (Khusus Owner / Super Admin)"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>Hapus</span>
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
+                    ))
                   )}
                 </tbody>
               </table>
@@ -1144,8 +1623,71 @@ export const DoctorFeeView: React.FC = () => {
       {/* ================= TAB 3: DOCTOR SUMMARY & METHOD BREAKDOWN ================= */}
       {activeTab === 'DOCTOR_SUMMARY' && (
         <div className="space-y-4">
+          {/* Month Selector Bar for Doctor Recap */}
+          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 bg-emerald-50 border border-emerald-100 rounded-xl text-emerald-700">
+                <Calendar className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
+                  Rekap Komisi Dokter Per Bulan
+                </h3>
+                <p className="text-[11px] text-slate-500 font-medium">
+                  Menampilkan akumulasi komisi & metode tindakan untuk:{' '}
+                  <span className="font-black text-emerald-700">
+                    {selectedMonthFilter === 'ALL' ? 'Semua Periode Bulan' : formatMonthLabel(selectedMonthFilter)}
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => handleStepMonth('prev')}
+                  className="p-1.5 rounded-lg hover:bg-white hover:shadow-xs text-slate-600 cursor-pointer"
+                  title="Bulan Sebelumnya"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <select
+                  value={selectedMonthFilter}
+                  onChange={(e) => setSelectedMonthFilter(e.target.value)}
+                  className="py-1 px-2.5 bg-transparent text-xs font-black text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="ALL">Semua Bulan (Keseluruhan)</option>
+                  {availableMonths.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {formatMonthLabel(ym)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleStepMonth('next')}
+                  className="p-1.5 rounded-lg hover:bg-white hover:shadow-xs text-slate-600 cursor-pointer"
+                  title="Bulan Berikutnya"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {selectedMonthFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonthFilter('ALL')}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-black transition-colors cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {doctorSummaries.map(({ doctor, totalFeesCount, totalAmount, pendingAmount, approvedAmount, paidAmount, unpaidCount, methodBreakdown }) => (
+            {doctorSummaries.map(({ doctor, totalFeesCount, totalAmount, pendingAmount, approvedAmount, paidAmount, unpaidCount, methodBreakdown, monthlyBreakdown }) => (
               <div key={doctor.id} className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 flex flex-col justify-between space-y-4">
                 <div>
                   <div className="flex items-start justify-between gap-3">
@@ -1162,19 +1704,21 @@ export const DoctorFeeView: React.FC = () => {
                     </div>
 
                     <button
-                      onClick={() => handleOpenBatchPayModal(doctor.id)}
+                      onClick={() => handleOpenBatchPayModal(doctor.id, selectedMonthFilter)}
                       disabled={unpaidCount === 0}
                       className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-xs font-black shadow-xs transition-all cursor-pointer flex items-center gap-1"
                     >
                       <CreditCard className="w-3.5 h-3.5" />
-                      <span>Cairkan Fee</span>
+                      <span>{selectedMonthFilter === 'ALL' ? 'Cairkan Fee' : `Cairkan ${formatMonthShort(selectedMonthFilter)}`}</span>
                     </button>
                   </div>
 
                   {/* Financial Metrics */}
                   <div className="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-slate-100">
                     <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/70">
-                      <div className="text-[10px] font-bold text-slate-500 uppercase">Total Komisi</div>
+                      <div className="text-[10px] font-bold text-slate-500 uppercase">
+                        Total {selectedMonthFilter === 'ALL' ? 'Komisi' : formatMonthShort(selectedMonthFilter)}
+                      </div>
                       <div className="text-sm font-black text-slate-900 mt-0.5">{formatRupiah(totalAmount)}</div>
                       <div className="text-[9px] text-slate-400 font-bold">{totalFeesCount} Tindakan</div>
                     </div>
@@ -1192,6 +1736,40 @@ export const DoctorFeeView: React.FC = () => {
                     </div>
                   </div>
 
+                  {/* Per-Month Qualification Strip for this Doctor */}
+                  {monthlyBreakdown.length > 0 && (
+                    <div className="mt-4">
+                      <div className="text-xs font-black text-slate-700 uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-sky-600" />
+                        <span>Kualifikasi Komisi per Bulan:</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {monthlyBreakdown.map((mb) => {
+                          const isActiveMonth = selectedMonthFilter === mb.month;
+                          return (
+                            <button
+                              key={mb.month}
+                              type="button"
+                              onClick={() => setSelectedMonthFilter(isActiveMonth ? 'ALL' : mb.month)}
+                              className={`px-2.5 py-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                                isActiveMonth
+                                  ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                                  : 'bg-slate-50 hover:bg-sky-50 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              <div className={`text-[10px] font-black uppercase ${isActiveMonth ? 'text-sky-100' : 'text-slate-500'}`}>
+                                {mb.label} · {mb.count}x
+                              </div>
+                              <div className={`text-xs font-black font-mono ${isActiveMonth ? 'text-white' : 'text-slate-900'}`}>
+                                {formatRupiah(mb.total)}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Method Breakdown */}
                   <div className="mt-4">
                     <div className="text-xs font-black text-slate-700 uppercase tracking-wide mb-2 flex items-center gap-1.5">
@@ -1200,7 +1778,9 @@ export const DoctorFeeView: React.FC = () => {
                     </div>
 
                     {Object.keys(methodBreakdown).length === 0 ? (
-                      <p className="text-xs text-slate-400 italic">Belum ada riwayat tindakan untuk dokter ini.</p>
+                      <p className="text-xs text-slate-400 italic">
+                        Belum ada riwayat tindakan untuk dokter ini pada periode {selectedMonthFilter === 'ALL' ? 'ini' : formatMonthLabel(selectedMonthFilter)}.
+                      </p>
                     ) : (
                       <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                         {Object.entries(methodBreakdown).map(([key, rawData]) => {
@@ -1623,34 +2203,64 @@ export const DoctorFeeView: React.FC = () => {
             </div>
 
             <form onSubmit={handleExecuteBatchPayment} className="p-5 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Pilih Dokter Yang Akan Dicairkan Fee-nya:
-                </label>
-                <select
-                  value={batchPayDoctorId}
-                  onChange={(e) => setBatchPayDoctorId(Number(e.target.value))}
-                  className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  {doctors.map(d => {
-                    const unpCount = doctorFees.filter(f => f.doctorId === d.id && (f.status === 'APPROVED' || f.status === 'PENDING')).length;
-                    return (
-                      <option key={d.id} value={d.id}>
-                        {d.name} ({unpCount} tindakan belum cair)
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Pilih Dokter:
+                  </label>
+                  <select
+                    value={batchPayDoctorId}
+                    onChange={(e) => setBatchPayDoctorId(Number(e.target.value))}
+                    className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    {doctors.map(d => {
+                      const unpCount = doctorFees.filter(f => {
+                        const matchDoc = f.doctorId === d.id && (f.status === 'APPROVED' || f.status === 'PENDING');
+                        if (!matchDoc) return false;
+                        return batchPayMonthFilter === 'ALL' ? true : getFeePeriodMonth(f) === batchPayMonthFilter;
+                      }).length;
+                      return (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({unpCount} belum cair)
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Periode Bulan Fee:
+                  </label>
+                  <select
+                    value={batchPayMonthFilter}
+                    onChange={(e) => setBatchPayMonthFilter(e.target.value)}
+                    className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="ALL">Semua Bulan Belum Cair</option>
+                    {availableMonths.map((ym) => (
+                      <option key={ym} value={ym}>
+                        {formatMonthLabel(ym)}
                       </option>
-                    );
-                  })}
-                </select>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               {/* Rincian Komisi Yang Siap Dicairkan */}
               {(() => {
-                const targetFees = doctorFees.filter(f => f.doctorId === batchPayDoctorId && (f.status === 'APPROVED' || f.status === 'PENDING'));
+                const targetFees = doctorFees.filter(f => {
+                  const matchDoc = f.doctorId === batchPayDoctorId && (f.status === 'APPROVED' || f.status === 'PENDING');
+                  if (!matchDoc) return false;
+                  return batchPayMonthFilter === 'ALL' ? true : getFeePeriodMonth(f) === batchPayMonthFilter;
+                });
                 const sumAmount = targetFees.reduce((s, f) => s + f.feeAmount, 0);
                 return (
                   <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
                     <div className="flex justify-between items-center text-xs">
-                      <span className="text-emerald-800 font-bold">Jumlah Tindakan Belum Cair:</span>
+                      <span className="text-emerald-800 font-bold">
+                        Jumlah Tindakan ({batchPayMonthFilter === 'ALL' ? 'Semua Bulan' : formatMonthLabel(batchPayMonthFilter)}):
+                      </span>
                       <span className="font-black text-emerald-950">{targetFees.length} Tindakan</span>
                     </div>
                     <div className="flex justify-between items-center text-sm border-t border-emerald-200/60 pt-2">
