@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useClinic } from '../../context/ClinicContext';
 import { 
   Receipt, DollarSign, Search, Filter, CreditCard, 
-  CheckCircle2, AlertCircle, Clock, X, ShieldAlert, ArrowDownRight, Sparkles, ExternalLink, Printer, Lock
+  CheckCircle2, AlertCircle, Clock, X, ShieldAlert, ArrowDownRight, Sparkles, ExternalLink, Printer, Lock, Edit3
 } from 'lucide-react';
 import { Invoice, TransactionItem } from '../../types';
 import { NanoMasterLogo, PrintReceiptIcon, PrintInvoiceIcon } from '../common/PrintIcons';
@@ -21,7 +21,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
   autoOpenPayment = false,
   onClearInitial,
 }) => {
-  const { invoices, bookings, procedures, payInvoice, cancelInvoice, voidInvoice, getTransactionItems, currentUser, settings, branches, activeBranchCode, showToast } = useClinic();
+  const { invoices, bookings, procedures, payInvoice, updateInvoicePaymentMethod, cancelInvoice, voidInvoice, getTransactionItems, currentUser, settings, branches, activeBranchCode, showToast } = useClinic();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
@@ -33,10 +33,16 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
 
   // Payment Form State
   const [paymentAmount, setPaymentAmount] = useState<number>(0);
-  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'TRANSFER' | 'QRIS' | 'DEBIT'>('CASH');
+  const [paymentMethod, setPaymentMethod] = useState<'TRANSFER' | 'QRIS' | 'CASH'>('TRANSFER');
   const [refNumber, setRefNumber] = useState('');
   const [paymentNotes, setPaymentNotes] = useState('');
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+
+  // Edit Payment Method State (without creating new payment)
+  const [editingPaymentMethodInvoice, setEditingPaymentMethodInvoice] = useState<Invoice | null>(null);
+  const [editTargetPaymentId, setEditTargetPaymentId] = useState<'ALL' | number>('ALL');
+  const [editPaymentMethodValue, setEditPaymentMethodValue] = useState<'TRANSFER' | 'QRIS' | 'CASH'>('TRANSFER');
+  const [isUpdatingPaymentMethod, setIsUpdatingPaymentMethod] = useState(false);
 
   // Auto-focus and open invoice if navigated from procedure room
   useEffect(() => {
@@ -103,10 +109,105 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
     return matchesSearch && matchesStatus;
   });
 
+  const PAYMENT_METHOD_OPTIONS: Array<{
+    value: 'TRANSFER' | 'QRIS' | 'CASH';
+    label: string;
+    shortLabel: string;
+    badgeClass: string;
+  }> = [
+    {
+      value: 'TRANSFER',
+      label: 'Transfer Bank BCA/Mandiri',
+      shortLabel: 'TRANSFER',
+      badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+    },
+    {
+      value: 'QRIS',
+      label: 'QRIS Dinamis (Gopay/OVO/BCA)',
+      shortLabel: 'QRIS',
+      badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+    },
+    {
+      value: 'CASH',
+      label: 'Tunai / Kasir Front Office',
+      shortLabel: 'TUNAI (CASH)',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    },
+  ];
+
+  const getPaymentMethodMeta = (method?: string) => {
+    const normalized = String(method || '').trim().toUpperCase();
+    const matched = PAYMENT_METHOD_OPTIONS.find((opt) => opt.value === normalized);
+    if (matched) return matched;
+    return {
+      value: 'TRANSFER' as const,
+      label: normalized || 'Belum tercatat',
+      shortLabel: normalized || 'LAINNYA',
+      badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+    };
+  };
+
   const handleOpenPayment = (inv: Invoice) => {
     setSelectedInvoice(inv);
     setPaymentAmount(inv.remainingAmount);
     setIsPaymentModalOpen(true);
+  };
+
+  const handleOpenEditPaymentMethod = (inv: Invoice, specificPaymentId?: number) => {
+    const activePayments = (inv.payments || []).filter(
+      (p) => p.recognitionStatus !== 'REFUNDED'
+    );
+    const targetMode: 'ALL' | number =
+      typeof specificPaymentId === 'number'
+        ? specificPaymentId
+        : activePayments.length === 1
+        ? activePayments[0].id
+        : 'ALL';
+
+    const refPayment =
+      typeof targetMode === 'number'
+        ? activePayments.find((p) => p.id === targetMode) || activePayments[0]
+        : activePayments[0];
+    const currentMethodUpper = String(refPayment?.paymentMethod || 'TRANSFER').toUpperCase();
+    const normalizedMethod: 'TRANSFER' | 'QRIS' | 'CASH' =
+      currentMethodUpper === 'QRIS'
+        ? 'QRIS'
+        : currentMethodUpper === 'CASH'
+        ? 'CASH'
+        : 'TRANSFER';
+
+    setEditingPaymentMethodInvoice(inv);
+    setEditTargetPaymentId(targetMode);
+    setEditPaymentMethodValue(normalizedMethod);
+  };
+
+  const handleSubmitEditPaymentMethod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPaymentMethodInvoice) return;
+    setIsUpdatingPaymentMethod(true);
+    try {
+      const targetId = editTargetPaymentId === 'ALL' ? null : editTargetPaymentId;
+      const res = await updateInvoicePaymentMethod(
+        editingPaymentMethodInvoice.id,
+        editPaymentMethodValue,
+        targetId
+      );
+      if (res.success) {
+        if (
+          selectedInvoice &&
+          selectedInvoice.id === editingPaymentMethodInvoice.id &&
+          Array.isArray(res.payments)
+        ) {
+          setSelectedInvoice({
+            ...selectedInvoice,
+            payments: res.payments,
+          });
+        }
+        setEditingPaymentMethodInvoice(null);
+      }
+    } finally {
+      setIsUpdatingPaymentMethod(false);
+    }
   };
 
   const activeCashierName =
@@ -402,7 +503,39 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                       {formatRupiah(inv.totalAmount)}
                     </td>
                     <td className="py-3.5 px-4 font-bold text-emerald-600 text-xs">
-                      {formatRupiah(inv.paidAmount)}
+                      <div>{formatRupiah(inv.paidAmount)}</div>
+                      {(() => {
+                        const activePays = (inv.payments || []).filter(
+                          (p) => p.recognitionStatus !== 'REFUNDED'
+                        );
+                        if (activePays.length > 0) {
+                          return (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {activePays.map((p, pIdx) => {
+                                const meta = getPaymentMethodMeta(p.paymentMethod);
+                                return (
+                                  <span
+                                    key={`tbl-pay-${p.id}-${pIdx}`}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${meta.badgeClass}`}
+                                    title={`${p.paymentType}: ${meta.label} (${formatRupiah(p.amount)})`}
+                                  >
+                                    {activePays.length > 1 ? `${p.paymentType === 'DP' ? 'DP' : 'LNS'}: ` : ''}
+                                    {meta.shortLabel}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          );
+                        }
+                        if (inv.paidAmount > 0) {
+                          return (
+                            <span className="inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 uppercase">
+                              Metode belum tercatat
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
                     </td>
                     <td className="py-3.5 px-4 font-extrabold text-xs">
                       {inv.remainingAmount > 0 ? (
@@ -441,6 +574,21 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                           </button>
                         </>
                       )}
+                      {inv.status !== 'CANCELLED' &&
+                        inv.status !== 'VOID' &&
+                        (inv.paidAmount > 0 ||
+                          (inv.payments &&
+                            inv.payments.some((p) => p.recognitionStatus !== 'REFUNDED'))) && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditPaymentMethod(inv)}
+                            className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold inline-flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+                            title="Edit Tipe Pembayaran (Transfer / QRIS / Tunai) tanpa membuat transaksi baru"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Edit Tipe Bayar</span>
+                          </button>
+                        )}
                       <button
                         onClick={() => handleOpenPrint(inv, 'A4')}
                         className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border border-slate-200 shadow-2xs active:scale-95 whitespace-nowrap shrink-0"
@@ -536,10 +684,9 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                     onChange={(e: any) => setPaymentMethod(e.target.value)}
                     className="w-full py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
                   >
+                    <option value="TRANSFER">Transfer Bank BCA/Mandiri</option>
+                    <option value="QRIS">QRIS Dinamis (Gopay/OVO/BCA)</option>
                     <option value="CASH">Tunai / Kasir Front Office</option>
-                    <option value="TRANSFER">Transfer Bank (BCA / Mandiri)</option>
-                    <option value="QRIS">QRIS Dinamis</option>
-                    <option value="DEBIT">Debit EDC</option>
                   </select>
                 </div>
 
@@ -845,11 +992,24 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                     {/* Kolom Kiri: Riwayat Transaksi & Catatan Legal */}
                     <div className="col-span-7 flex flex-col justify-between">
                       <div>
-                        {selectedInvoice.payments && selectedInvoice.payments.length > 0 && (
+                        {selectedInvoice.payments && selectedInvoice.payments.length > 0 ? (
                           <div className="border border-slate-200 rounded-lg p-2 bg-slate-50/70 mb-2">
-                            <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-700 block mb-1">
-                              Catatan Riwayat Pembayaran:
-                            </span>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-700">
+                                Catatan Riwayat Pembayaran:
+                              </span>
+                              {selectedInvoice.status !== 'CANCELLED' && selectedInvoice.status !== 'VOID' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditPaymentMethod(selectedInvoice)}
+                                  className="no-print inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-bold uppercase cursor-pointer"
+                                  title="Ubah tipe pembayaran (Transfer / QRIS / Tunai)"
+                                >
+                                  <Edit3 className="w-2.5 h-2.5" />
+                                  <span>Edit Tipe</span>
+                                </button>
+                              )}
+                            </div>
                             <div className="space-y-0.5 text-[10px]">
                               {selectedInvoice.payments.map((p, idx) => (
                                 <div key={`inv-pay-${p.id}-${idx}`} className="flex justify-between text-slate-600">
@@ -859,7 +1019,21 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                               ))}
                             </div>
                           </div>
-                        )}
+                        ) : selectedInvoice.paidAmount > 0 && selectedInvoice.status !== 'CANCELLED' && selectedInvoice.status !== 'VOID' ? (
+                          <div className="no-print border border-amber-200 rounded-lg p-2 bg-amber-50/70 mb-2 flex items-center justify-between gap-2">
+                            <span className="text-[9.5px] font-bold text-amber-800">
+                              Metode pembayaran belum tercatat di riwayat.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditPaymentMethod(selectedInvoice)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[9px] font-bold uppercase cursor-pointer"
+                            >
+                              <Edit3 className="w-2.5 h-2.5" />
+                              <span>Edit Tipe Bayar</span>
+                            </button>
+                          </div>
+                        ) : null}
                         <div className="text-[9.5px] text-slate-500 italic leading-snug">
                           {settings.invoiceFooter || 'Terima kasih atas kepercayaan Bapak/Ibu mempercayakan tindakan khitan putra tercinta di Nano Circumcision Clinic. Kwitansi ini sah sebagai bukti pembayaran resmi.'}
                         </div>
@@ -1110,6 +1284,168 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
         onClose={() => setDpReceiptData(null)}
         data={dpReceiptData}
       />
+
+      {/* Modal: Edit Tipe Pembayaran (Transfer / QRIS / Tunai) Terintegrasi Penuh */}
+      {editingPaymentMethodInvoice && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-hidden no-print">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[92vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden my-auto">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 shrink-0 bg-amber-50/50">
+              <div>
+                <h3 className="text-base font-black text-slate-900 uppercase tracking-tight flex items-center gap-2">
+                  <Edit3 className="w-4 h-4 text-amber-600" />
+                  <span>Edit Tipe Pembayaran</span>
+                </h3>
+                <p className="text-xs text-slate-500 font-mono mt-0.5">
+                  {editingPaymentMethodInvoice.invoiceNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPaymentMethodInvoice(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitEditPaymentMethod} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Nama Pasien:</span>
+                    <span className="font-bold text-slate-900">{editingPaymentMethodInvoice.patientName}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">No. Rekam Medis:</span>
+                    <span className="font-mono font-bold text-sky-700">{editingPaymentMethodInvoice.rmNumber}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Total Sudah Dibayar:</span>
+                    <span className="font-bold text-emerald-700">
+                      {formatRupiah(editingPaymentMethodInvoice.paidAmount)}
+                    </span>
+                  </div>
+                </div>
+
+                {(() => {
+                  const activePayments = (editingPaymentMethodInvoice.payments || []).filter(
+                    (p) => p.recognitionStatus !== 'REFUNDED'
+                  );
+                  if (activePayments.length <= 1) return null;
+                  return (
+                    <div>
+                      <label className="block text-[11px] font-black text-slate-600 uppercase mb-1.5">
+                        Transaksi Pembayaran yang Diubah:
+                      </label>
+                      <select
+                        value={editTargetPaymentId === 'ALL' ? 'ALL' : String(editTargetPaymentId)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === 'ALL') {
+                            setEditTargetPaymentId('ALL');
+                          } else {
+                            const pid = Number(val);
+                            setEditTargetPaymentId(pid);
+                            const found = activePayments.find((p) => p.id === pid);
+                            if (found) {
+                              const upper = String(found.paymentMethod || '').toUpperCase();
+                              setEditPaymentMethodValue(
+                                upper === 'QRIS' ? 'QRIS' : upper === 'CASH' ? 'CASH' : 'TRANSFER'
+                              );
+                            }
+                          }
+                        }}
+                        className="w-full py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
+                      >
+                        <option value="ALL">
+                          Semua Riwayat Pembayaran ({activePayments.length} transaksi)
+                        </option>
+                        {activePayments.map((p) => (
+                          <option key={`target-pay-${p.id}`} value={String(p.id)}>
+                            {p.paymentType} • {formatRupiah(p.amount)} ({p.paymentMethod}) — {p.paymentDate}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })()}
+
+                <div>
+                  <label className="block text-[11px] font-black text-slate-600 uppercase mb-2">
+                    Pilih Tipe Pembayaran (Terintegrasi Pendaftaran &amp; Kasir):
+                  </label>
+                  <div className="space-y-2">
+                    {PAYMENT_METHOD_OPTIONS.map((opt) => {
+                      const isSelected = editPaymentMethodValue === opt.value;
+                      return (
+                        <label
+                          key={opt.value}
+                          className={`flex items-center justify-between gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
+                            isSelected
+                              ? 'bg-sky-50 border-sky-400 ring-2 ring-sky-200'
+                              : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <input
+                              type="radio"
+                              name="editPaymentMethodValue"
+                              value={opt.value}
+                              checked={isSelected}
+                              onChange={() => setEditPaymentMethodValue(opt.value)}
+                              className="w-4 h-4 text-sky-600 cursor-pointer"
+                            />
+                            <div>
+                              <div className="text-xs font-black text-slate-900">{opt.label}</div>
+                              <div className="text-[10px] font-medium text-slate-500">
+                                Kode sistem: {opt.shortLabel}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-black uppercase border ${opt.badgeClass}`}
+                          >
+                            {opt.shortLabel}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-medium leading-relaxed">
+                  Perubahan ini hanya mengganti tipe pembayaran pada transaksi yang sudah ada (tanpa menambah nominal atau membuat pembayaran baru) dan otomatis tersinkron ke Invoice, Data Pasien, dan Laporan Keuangan.
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-100 bg-slate-50 shrink-0">
+                <button
+                  type="button"
+                  disabled={isUpdatingPaymentMethod}
+                  onClick={() => setEditingPaymentMethodInvoice(null)}
+                  className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold uppercase cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingPaymentMethod}
+                  className="px-5 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-sm cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
+                >
+                  {isUpdatingPaymentMethod ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Menyimpan...</span>
+                    </>
+                  ) : (
+                    'Simpan Tipe Bayar'
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

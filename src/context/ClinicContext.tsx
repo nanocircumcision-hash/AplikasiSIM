@@ -97,6 +97,7 @@ interface ClinicContextType {
     invoiceStatus?: string;
   }>;
   payInvoice: (invoiceId: number, data: any) => Promise<{ success: boolean; error?: string }>;
+  updateInvoicePaymentMethod: (invoiceId: number, paymentMethod: 'TRANSFER' | 'QRIS' | 'CASH', paymentId?: number | null) => Promise<{ success: boolean; error?: string; payments?: any[] }>;
   cancelInvoice: (invoiceId: number, reason: string) => Promise<{ success: boolean; error?: string }>;
   voidInvoice: (invoiceId: number, voidReason: string) => Promise<{ success: boolean; error?: string }>;
   createDoctorFee: (data: { doctorId: number; feeAmount: number; feeDate?: string; title?: string; notes?: string; patientId?: number; status?: 'PENDING' | 'APPROVED' }) => Promise<{ success: boolean; data?: any; error?: string }>;
@@ -761,6 +762,41 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { success: true };
     } catch (err: any) {
       showToast('Gagal mencatat pembayaran', 'error');
+      return { success: false, error: err.message };
+    }
+  };
+
+  // Update Invoice Payment Method (Edit Tipe Pembayaran: TRANSFER / QRIS / CASH)
+  const updateInvoicePaymentMethod = async (
+    invoiceId: number,
+    paymentMethod: 'TRANSFER' | 'QRIS' | 'CASH',
+    paymentId?: number | null
+  ) => {
+    try {
+      const res = await fetch(`/api/invoices/${invoiceId}/payment-method`, {
+        method: 'PUT',
+        headers: getHeaders(),
+        body: JSON.stringify({
+          paymentMethod,
+          paymentId: paymentId ?? null,
+        }),
+      });
+      const result = await res.json();
+      if (!res.ok) {
+        showToast(result.error || 'Gagal memperbarui tipe pembayaran', 'error');
+        return { success: false, error: result.error };
+      }
+      const methodLabel =
+        paymentMethod === 'TRANSFER'
+          ? 'Transfer Bank BCA/Mandiri'
+          : paymentMethod === 'QRIS'
+          ? 'QRIS Dinamis'
+          : 'Tunai / Kasir Front Office';
+      showToast(`Tipe pembayaran berhasil diubah menjadi ${methodLabel}`, 'success');
+      await refreshAllData();
+      return { success: true, payments: result.payments };
+    } catch (err: any) {
+      showToast('Gagal memperbarui tipe pembayaran', 'error');
       return { success: false, error: err.message };
     }
   };
@@ -1979,6 +2015,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updateProcedure,
         completeProcedure,
         payInvoice,
+        updateInvoicePaymentMethod,
         cancelInvoice,
         voidInvoice,
         createDoctorFee,

@@ -7824,15 +7824,26 @@ app.put('/api/bookings/:id', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(bookings.id, bookingId))
       .returning();
 
-    // Jika prosedur tindakan sudah dibuat untuk booking ini, perbarui juga metode dan dokter agar sinkron
-    if (methodType || anesthesiaType || doctorId) {
+    // Jika prosedur tindakan / antrean sudah dibuat untuk booking ini, perbarui juga metode, dokter, dan jadwal agar sinkron
+    if (methodType || anesthesiaType || doctorId || bookingDate || bookingTime) {
       const procUpdate: any = {};
       if (methodType) procUpdate.methodType = methodType;
       if (anesthesiaType) procUpdate.anesthesiaType = anesthesiaType;
       if (doctorId) procUpdate.doctorId = Number(doctorId);
+      if (bookingDate) procUpdate.procedureDate = bookingDate;
+      if (bookingTime) procUpdate.procedureTime = bookingTime;
       await db.update(circumcisionProcedures)
         .set(procUpdate)
         .where(eq(circumcisionProcedures.bookingId, bookingId));
+
+      if (bookingDate || doctorId) {
+        const queueUpdate: any = {};
+        if (bookingDate) queueUpdate.queueDate = bookingDate;
+        if (doctorId) queueUpdate.doctorId = Number(doctorId);
+        await db.update(queues)
+          .set(queueUpdate)
+          .where(and(eq(queues.bookingId, bookingId), notInArray(queues.status, ['COMPLETED', 'CANCELLED'])));
+      }
     }
 
     // Jika paket atau kategori pasien berubah, perbarui sinkronisasi item paket
@@ -8642,6 +8653,130 @@ app.post('/api/invoices/:id/pay', requireAuth, async (req: AuthRequest, res) => 
   } catch (err: any) {
     console.error('Error in /api/invoices/:id/pay:', err);
     res.status(500).json({ error: err?.message || 'Gagal memproses pembayaran' });
+  }
+});
+
+// Update Payment Method (Edit Tipe Pembayaran: TRANSFER / QRIS / CASH) without creating new payment
+app.put('/api/invoices/:id/payment-method', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const isAuthorized = await checkCashierAuthority(req);
+    if (!isAuthorized) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Anda tidak memiliki otoritas kasir untuk mengubah metode pembayaran.',
+      });
+    }
+
+    const invoiceId = Number(req.params.id);
+    if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+      return res.status(400).json({ error: 'ID invoice tidak valid.' });
+    }
+
+    const rawMethod = String(req.body?.paymentMethod || '').trim().toUpperCase();
+    const ALLOWED_METHODS = ['TRANSFER', 'QRIS', 'CASH'];
+    if (!ALLOWED_METHODS.includes(rawMethod)) {
+      return res.status(400).json({
+        error: 'Tipe pembayaran tidak valid. Pilih TRANSFER, QRIS, atau CASH (Tunai).',
+      });
+    }
+
+    const targetPaymentId = req.body?.paymentId !== undefined && req.body?.paymentId !== null
+      ? Number(req.body.paymentId)
+      : null;
+
+    const invList = await db.select().from(invoices).where(eq(invoices.id, invoiceId)).limit(1);
+    if (invList.length === 0) {
+      return res.status(404).json({ error: 'Invoice tidak ditemukan.' });
+    }
+    const invoice = invList[0];
+    if (invoice.status === 'CANCELLED' || invoice.status === 'VOID') {
+      return res.status(400).json({ error: 'Invoice yang dibatalkan/VOID tidak dapat diubah.' });
+    }
+
+    const existingPayments = await db.select().from(payments)
+      .where(and(eq(payments.invoiceId, invoiceId), notInArray(payments.recognitionStatus, ['REFUNDED'])))
+      .orderBy(desc(payments.id));
+
+    let updatedCount = 0;
+    let previousMethods: string[] = [];
+
+    if (existingPayments.length > 0) {
+      if (targetPaymentId !== null) {
+        if (!Number.isInteger(targetPaymentId) || targetPaymentId <= 0) {
+          return res.status(400).json({ error: 'ID transaksi pembayaran tidak valid.' });
+        }
+        const matched = existingPayments.find((p) => p.id === targetPaymentId);
+        if (!matched) {
+          return res.status(404).json({ error: 'Transaksi pembayaran tidak ditemukan pada invoice ini.' });
+        }
+        previousMethods = [matched.paymentMethod];
+        await db.update(payments)
+          .set({ paymentMethod: rawMethod })
+          .where(and(eq(payments.id, matched.id), eq(payments.invoiceId, invoiceId)));
+        updatedCount = 1;
+      } else {
+        previousMethods = Array.from(new Set(existingPayments.map((p) => p.paymentMethod)));
+        await db.update(payments)
+          .set({ paymentMethod: rawMethod })
+          .where(and(eq(payments.invoiceId, invoiceId), notInArray(payments.recognitionStatus, ['REFUNDED'])));
+        updatedCount = existingPayments.length;
+      }
+    } else if (invoice.paidAmount > 0) {
+      // Sinkronkan record pembayaran jika invoice memiliki nominal terbayar namun belum ada baris di tabel payments
+      const relatedProcs = invoice.bookingId
+        ? await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, invoice.bookingId))
+        : [];
+      const relatedBooking = invoice.bookingId
+        ? (await db.select().from(bookings).where(eq(bookings.id, invoice.bookingId)))[0]
+        : undefined;
+      const completedProc = relatedProcs.find((p) => p.status === 'COMPLETED');
+      const isProcedureFinished = Boolean(completedProc || relatedBooking?.status === 'COMPLETED');
+      const payDate = invoice.invoiceDate || new Date().toISOString().split('T')[0];
+
+      await db.insert(payments).values({
+        paymentNumber: `PAY-${invoice.invoiceNumber.replace('INV-', '')}-${Date.now().toString().slice(-4)}`,
+        invoiceId: invoice.id,
+        paymentDate: payDate,
+        paymentTime: new Date().toTimeString().split(' ')[0],
+        amount: invoice.paidAmount,
+        paymentMethod: rawMethod,
+        paymentType: invoice.remainingAmount === 0 ? 'FULL_PAYMENT' : 'DP',
+        referenceNumber: relatedBooking?.bookingNumber ? `DP-${relatedBooking.bookingNumber}` : invoice.invoiceNumber,
+        notes: 'Penyesuaian metode pembayaran dari menu kasir',
+        receivedBy: req.user?.name || 'Staff Kasir',
+        branchCode: invoice.branchCode || 'PUSAT',
+        recognitionStatus: isProcedureFinished ? 'RECOGNIZED' : 'DEFERRED',
+        recognizedPeriodMonth: isProcedureFinished ? payDate.slice(0, 7) : null,
+        procedureId: completedProc?.id || null,
+      });
+      previousMethods = ['BELUM TERCATAT'];
+      updatedCount = 1;
+    } else {
+      return res.status(400).json({
+        error: 'Belum ada pembayaran (DP/Pelunasan) yang tercatat pada invoice ini. Silakan proses pembayaran terlebih dahulu.',
+      });
+    }
+
+    const updatedPayments = await db.select().from(payments)
+      .where(eq(payments.invoiceId, invoiceId))
+      .orderBy(desc(payments.id));
+
+    await recordAudit(
+      'UPDATE_PAYMENT_METHOD',
+      'INVOICE',
+      invoice.invoiceNumber,
+      req.user?.email || 'Kasir',
+      `Ubah tipe pembayaran invoice ${invoice.invoiceNumber} (${previousMethods.join(', ')} -> ${rawMethod})`
+    );
+
+    res.json({
+      success: true,
+      updatedCount,
+      paymentMethod: rawMethod,
+      payments: updatedPayments,
+    });
+  } catch (err: any) {
+    console.error('Error in PUT /api/invoices/:id/payment-method:', err);
+    res.status(500).json({ error: 'Gagal mengubah metode pembayaran' });
   }
 });
 
