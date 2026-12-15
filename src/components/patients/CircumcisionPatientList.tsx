@@ -4,7 +4,7 @@ import {
   Users, Search, Plus, Filter, Phone, MapPin, Heart, ShieldAlert,
   Baby, Calendar, UserPlus, CheckCircle, ChevronRight, Sparkles, X,
   Archive, RotateCcw, Trash2, Eye, ClipboardPaste, FileText, Wand2,
-  Clock, Stethoscope, UserCheck, CheckCircle2, Edit3, Save, AlertCircle, DollarSign, Printer, Lock, Award
+  Clock, Stethoscope, UserCheck, CheckCircle2, Edit3, Save, AlertCircle, DollarSign, Printer, Lock, Award, XCircle
 } from 'lucide-react';
 import { CircumcisionPatient, CircumcisionBooking } from '../../types';
 import { calculateAge, getPatientAgeDisplay } from '../../utils/ageHelper';
@@ -56,7 +56,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
   } = useClinic();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedGuardianFilter, setSelectedGuardianFilter] = useState<string>('ALL');
-  const [actionStatusFilter, setActionStatusFilter] = useState<'ALL' | 'UNCOMPLETED' | 'OVERDUE' | 'COMPLETED'>('ALL');
+  const [actionStatusFilter, setActionStatusFilter] = useState<'ALL' | 'UNCOMPLETED' | 'OVERDUE' | 'COMPLETED' | 'CANCELLED'>('ALL');
   const [showArchived, setShowArchived] = useState(false);
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
   const [dpReceiptPreview, setDpReceiptPreview] = useState<DpReceiptData | null>(null);
@@ -95,9 +95,22 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
   });
   const [isSubmittingReschedule, setIsSubmittingReschedule] = useState(false);
 
+  // Fail / Cancel (Tidak Jadi Sunat) State
+  const [failTarget, setFailTarget] = useState<{
+    patient: CircumcisionPatient;
+    booking?: CircumcisionBooking;
+    scheduledDate?: string;
+    scheduledTime?: string;
+  } | null>(null);
+  const [failReason, setFailReason] = useState('Pasien tidak datang sesuai jadwal / tidak jadi sunat');
+  const [isSubmittingFail, setIsSubmittingFail] = useState(false);
+
   const isAdmin = !currentUser || currentUser?.role === 'admin' || currentUser?.role === 'owner';
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const nowLocal = new Date();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const todayStr = `${nowLocal.getFullYear()}-${pad2(nowLocal.getMonth() + 1)}-${pad2(nowLocal.getDate())}`;
+  const currentTimeStr = `${pad2(nowLocal.getHours())}:${pad2(nowLocal.getMinutes())}`;
 
   // Edit Form State (Core Data Synchronization)
   const [editFormData, setEditFormData] = useState({
@@ -512,15 +525,17 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
     setShowAutoFillBox(true);
   };
 
-  // Status tindakan & jadwal per pasien (untuk pengurutan & deteksi jadwal terlewat/reschedule)
+  // Status tindakan & jadwal per pasien (untuk pengurutan & deteksi melewati batas penjadwalan)
   const patientStatusMap = useMemo(() => {
     const map = new Map<number, {
       activeBooking?: CircumcisionBooking;
       isCompleted: boolean;
       isCancelled: boolean;
+      hasArrived: boolean;
       scheduledDate: string;
       scheduledTime: string;
       isOverdue: boolean;
+      isTodayMissed: boolean;
       daysOverdue: number;
       sortTier: number;
     }>();
@@ -528,7 +543,9 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
     const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
 
     for (const p of patients) {
-      const patientBookings = bookings.filter((b) => b.patientId === p.id && b.status !== 'CANCELLED');
+      const patientBookings = bookings.filter(
+        (b) => b.patientId === p.id && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW'
+      );
       const activeBooking = patientBookings[0] || bookings.find((b) => b.patientId === p.id);
       const patientProcs = procedures.filter(
         (pr) => (activeBooking ? pr.bookingId === activeBooking.id : false) || pr.patientId === p.id
@@ -538,13 +555,40 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
         activeBooking?.status === 'COMPLETED' ||
         patientProcs.some((pr) => pr.status === 'COMPLETED')
       );
-      const isCancelled = !isCompleted && Boolean(activeBooking) && activeBooking?.status === 'CANCELLED' && patientBookings.length === 0;
+      const isCancelled =
+        !isCompleted &&
+        ((Boolean(activeBooking) &&
+          (activeBooking?.status === 'CANCELLED' || activeBooking?.status === 'NO_SHOW') &&
+          patientBookings.length === 0) ||
+          Boolean(p.notes && p.notes.includes('[GAGAL / TIDAK JADI SUNAT]')));
+      const hasArrived = Boolean(
+        activeBooking?.status === 'ARRIVED' ||
+        activeBooking?.status === 'IN_PROGRESS' ||
+        patientProcs.some((pr) => pr.status === 'IN_PROGRESS' || pr.status === 'COMPLETED')
+      );
+
       const scheduledDate = activeBooking?.bookingDate || patientProcs[0]?.procedureDate || '';
-      const scheduledTime = activeBooking?.bookingTime || patientProcs[0]?.procedureTime || '';
-      const isOverdue = !isCompleted && !isCancelled && Boolean(scheduledDate) && scheduledDate < todayStr;
+      const rawTime = activeBooking?.bookingTime || patientProcs[0]?.procedureTime || '';
+      const scheduledTime = rawTime ? String(rawTime).trim().slice(0, 5) : '';
+
+      const isDatePassed =
+        !isCompleted &&
+        !isCancelled &&
+        !hasArrived &&
+        Boolean(scheduledDate) &&
+        scheduledDate < todayStr;
+      const isTodayMissed =
+        !isCompleted &&
+        !isCancelled &&
+        !hasArrived &&
+        Boolean(scheduledDate) &&
+        scheduledDate === todayStr &&
+        Boolean(scheduledTime) &&
+        currentTimeStr > scheduledTime;
+      const isOverdue = isDatePassed || isTodayMissed;
 
       let daysOverdue = 0;
-      if (isOverdue && scheduledDate) {
+      if (isDatePassed && scheduledDate) {
         const schedMs = new Date(`${scheduledDate}T00:00:00`).getTime();
         if (!Number.isNaN(schedMs)) {
           daysOverdue = Math.max(1, Math.floor((todayMs - schedMs) / 86400000));
@@ -553,15 +597,15 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
 
       // Prioritas urutan:
       // 0: Belum Tindakan - Jadwal Hari Ini
-      // 1: Belum Tindakan - Sudah Lewat Tanggal (Perlu Reschedule Ulang)
+      // 1: Belum Tindakan - Sudah Lewat Tanggal (Perlu Reschedule / Gagal)
       // 2: Belum Tindakan - Jadwal Mendatang
       // 3: Belum Tindakan - Belum Ada Jadwal
       // 4: Sudah Dilakukan Tindakan (COMPLETED)
-      // 5: Dibatalkan (CANCELLED)
+      // 5: Gagal / Dibatalkan (CANCELLED / NO_SHOW)
       let sortTier = 4;
       if (!isCompleted && !isCancelled) {
         if (scheduledDate === todayStr) sortTier = 0;
-        else if (isOverdue) sortTier = 1;
+        else if (isDatePassed) sortTier = 1;
         else if (scheduledDate && scheduledDate > todayStr) sortTier = 2;
         else sortTier = 3;
       } else if (isCancelled) {
@@ -572,32 +616,36 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
         activeBooking,
         isCompleted,
         isCancelled,
+        hasArrived,
         scheduledDate,
         scheduledTime,
         isOverdue,
+        isTodayMissed,
         daysOverdue,
         sortTier,
       });
     }
 
     return map;
-  }, [patients, bookings, procedures, todayStr]);
+  }, [patients, bookings, procedures, todayStr, currentTimeStr]);
 
   const patientQueueSummary = useMemo(() => {
     let uncompleted = 0;
     let overdue = 0;
     let completed = 0;
+    let cancelled = 0;
     for (const p of patients) {
       if ((p as any).isDeleted) continue;
       const st = patientStatusMap.get(p.id);
       if (!st) continue;
       if (st.isCompleted) completed += 1;
-      else if (!st.isCancelled) {
+      else if (st.isCancelled) cancelled += 1;
+      else {
         uncompleted += 1;
         if (st.isOverdue) overdue += 1;
       }
     }
-    return { uncompleted, overdue, completed };
+    return { uncompleted, overdue, completed, cancelled };
   }, [patients, patientStatusMap]);
 
   const filteredPatients = useMemo(() => {
@@ -620,6 +668,8 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
         matchesActionStatus = Boolean(st && st.isOverdue);
       } else if (actionStatusFilter === 'COMPLETED') {
         matchesActionStatus = Boolean(st && st.isCompleted);
+      } else if (actionStatusFilter === 'CANCELLED') {
+        matchesActionStatus = Boolean(st && st.isCancelled);
       }
 
       return matchesSearch && matchesGuardian && matchesArchive && matchesActionStatus;
@@ -710,6 +760,55 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
       }
     } finally {
       setIsSubmittingReschedule(false);
+    }
+  };
+
+  const handleOpenFailModal = (p: CircumcisionPatient) => {
+    const st = patientStatusMap.get(p.id);
+    setFailTarget({
+      patient: p,
+      booking: st?.activeBooking,
+      scheduledDate: st?.scheduledDate || '',
+      scheduledTime: st?.scheduledTime || '',
+    });
+    setFailReason('Pasien tidak datang sesuai jadwal / tidak jadi sunat');
+  };
+
+  const handleConfirmFail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!failTarget) return;
+
+    const cleanReason = failReason.trim() || 'Pasien tidak jadi sunat di klinik';
+    const failNote = `[GAGAL / TIDAK JADI SUNAT] ${cleanReason} (${todayStr})`;
+
+    try {
+      setIsSubmittingFail(true);
+      if (failTarget.booking) {
+        const mergedNotes = failTarget.booking.notes
+          ? `${failTarget.booking.notes} • ${failNote}`
+          : failNote;
+        const res = await updateBooking(failTarget.booking.id, {
+          status: 'CANCELLED',
+          notes: mergedNotes,
+        });
+        if (res.success) {
+          showToast(`Pasien ${failTarget.patient.fullName} ditandai Gagal / Batal Sunat`, 'success');
+          setFailTarget(null);
+        }
+      } else {
+        const mergedNotes = failTarget.patient.notes
+          ? `${failTarget.patient.notes} • ${failNote}`
+          : failNote;
+        const res = await updatePatient(failTarget.patient.id, {
+          notes: mergedNotes,
+        });
+        if (res.success) {
+          showToast(`Pasien ${failTarget.patient.fullName} ditandai Gagal / Batal Sunat`, 'success');
+          setFailTarget(null);
+        }
+      }
+    } finally {
+      setIsSubmittingFail(false);
     }
   };
 
@@ -915,8 +1014,9 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
               >
                 <option value="ALL">Urutan Prioritas (Belum Tindakan di Atas)</option>
                 <option value="UNCOMPLETED">Belum Dilakukan Tindakan ({patientQueueSummary.uncompleted})</option>
-                <option value="OVERDUE">Lewat Tanggal / Perlu Reschedule ({patientQueueSummary.overdue})</option>
+                <option value="OVERDUE">Lewat Batas Jadwal / Reschedule ({patientQueueSummary.overdue})</option>
                 <option value="COMPLETED">Sudah Selesai Tindakan ({patientQueueSummary.completed})</option>
+                <option value="CANCELLED">Gagal / Batal Khitan ({patientQueueSummary.cancelled})</option>
               </select>
             </div>
             <div className="relative flex-1 sm:flex-initial">
@@ -959,7 +1059,12 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
             </span>
             {patientQueueSummary.overdue > 0 && (
               <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold">
-                Lewat Jadwal (Perlu Reschedule): {patientQueueSummary.overdue}
+                Lewat Batas Jadwal: {patientQueueSummary.overdue}
+              </span>
+            )}
+            {patientQueueSummary.cancelled > 0 && (
+              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 font-bold">
+                Gagal / Batal: {patientQueueSummary.cancelled}
               </span>
             )}
             <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
@@ -998,6 +1103,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                   const isCompleted = Boolean(procStatus?.isCompleted);
                   const isCancelled = Boolean(procStatus?.isCancelled);
                   const isOverdue = Boolean(procStatus?.isOverdue);
+                  const isTodayMissed = Boolean(procStatus?.isTodayMissed);
                   const daysOverdue = procStatus?.daysOverdue || 0;
                   const scheduledDate = procStatus?.scheduledDate || '';
                   const scheduledTime = procStatus?.scheduledTime || '';
@@ -1007,9 +1113,11 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                       className={`hover:bg-slate-50/80 transition-colors ${
                         isDeleted
                           ? 'bg-amber-50/40 opacity-75'
+                          : isCancelled
+                          ? 'bg-slate-50/70 opacity-85'
                           : isOverdue
                           ? 'bg-rose-50/35'
-                          : !isCompleted && !isCancelled
+                          : !isCompleted
                           ? 'bg-sky-50/20'
                           : ''
                       }`}
@@ -1024,10 +1132,18 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                             isOverdue ? (
                               <span
                                 className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300"
-                                title={`Jadwal tindakan ${scheduledDate} telah lewat ${daysOverdue} hari — silakan reschedule ulang`}
+                                title={
+                                  isTodayMissed
+                                    ? `Jadwal hari ini jam ${scheduledTime} telah terlewat tanpa kedatangan — pilih Reschedule atau Gagal`
+                                    : `Jadwal tindakan ${scheduledDate} telah lewat ${daysOverdue} hari — pilih Reschedule atau Gagal`
+                                }
                               >
                                 <AlertCircle className="w-2.5 h-2.5" />
-                                <span>Lewat Jadwal ({daysOverdue} Hr) • Reschedule</span>
+                                <span>
+                                  {isTodayMissed
+                                    ? `Lewat Jam (${scheduledTime}) • Tidak Hadir?`
+                                    : `Lewat Jadwal (${daysOverdue} Hr) • Reschedule / Gagal`}
+                                </span>
                               </span>
                             ) : (
                               <span
@@ -1040,6 +1156,15 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                                 </span>
                               </span>
                             )
+                          )}
+                          {isCancelled && !isDeleted && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-black uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200"
+                              title="Pasien gagal / tidak jadi sunat"
+                            >
+                              <XCircle className="w-2.5 h-2.5" />
+                              <span>Gagal / Batal Sunat</span>
+                            </span>
                           )}
                           {isLocked && !isDeleted && (
                             <span
@@ -1093,8 +1218,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                           }`}>
                             <Calendar className="w-3 h-3 shrink-0" />
                             <span>
-                              {isOverdue
-                                ? `Jadwal Terlewat (${scheduledDate}${scheduledTime ? ` ${scheduledTime}` : ''}) — Perlu Reschedule Ulang`
+                              {isTodayMissed
+                                ? `Lewat Batas Jadwal Hari Ini (${scheduledTime}) — Belum Datang`
+                                : isOverdue
+                                ? `Jadwal Terlewat (${scheduledDate}${scheduledTime ? ` ${scheduledTime}` : ''}) — Reschedule / Gagal`
                                 : scheduledDate
                                 ? `Jadwal Sunat: ${scheduledDate}${scheduledTime ? ` (${scheduledTime})` : ''}`
                                 : 'Belum memiliki jadwal sunat'}
@@ -1117,20 +1244,27 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                          {!isDeleted && !isCompleted && !isCancelled && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenRescheduleModal(p)}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 border ${
-                                isOverdue
-                                  ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-xs'
-                                  : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
-                              }`}
-                              title={isOverdue ? 'Jadwal lewat — klik untuk atur jadwal baru (Reschedule Ulang)' : 'Ubah / Reschedule Jadwal Tindakan'}
-                            >
-                              <Calendar className="w-3.5 h-3.5" />
-                              <span>{isOverdue ? 'Reschedule Ulang' : 'Reschedule'}</span>
-                            </button>
+                          {!isDeleted && !isCompleted && !isCancelled && isOverdue && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenRescheduleModal(p)}
+                                className="px-2.5 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 border bg-amber-500 hover:bg-amber-600 text-white border-amber-500 shadow-xs"
+                                title="Jadwal telah terlewat — klik untuk atur ulang jadwal (Reschedule)"
+                              >
+                                <Calendar className="w-3.5 h-3.5" />
+                                <span>Reschedule</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenFailModal(p)}
+                                className="px-2.5 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 border bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-xs"
+                                title="Pasien tidak jadi sunat di tempat kita (Tandai Gagal / Batal)"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>Gagal</span>
+                              </button>
+                            </>
                           )}
                           <button
                             onClick={() => setSelectedPatientDetail(p)}
@@ -3249,11 +3383,15 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
             </div>
 
             <form onSubmit={handleConfirmReschedule} className="p-5 space-y-4 text-xs">
-              {rescheduleTarget.previousDate && rescheduleTarget.previousDate < todayStr ? (
+              {rescheduleTarget.previousDate &&
+              (rescheduleTarget.previousDate < todayStr ||
+                (rescheduleTarget.previousDate === todayStr &&
+                  Boolean(rescheduleTarget.previousTime) &&
+                  currentTimeStr > rescheduleTarget.previousTime)) ? (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-900 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <div>
-                    <div className="font-black">Jadwal Sebelumnya Sudah Terlewat</div>
+                    <div className="font-black">Jadwal Sebelumnya Sudah Melewati Batas Waktu</div>
                     <div className="text-[11px] text-rose-800 mt-0.5">
                       Jadwal awal: <strong>{rescheduleTarget.previousDate}</strong> ({rescheduleTarget.previousTime || '08:00'}). Atur tanggal baru jika pasien menunda jadwal khitan.
                     </div>
@@ -3333,10 +3471,108 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                 <button
                   type="submit"
                   disabled={isSubmittingReschedule}
-                  className="px-5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl font-black shadow-xs cursor-pointer flex items-center gap-1.5"
+                  className="px-5 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white rounded-xl font-black shadow-xs cursor-pointer flex items-center gap-1.5"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>{isSubmittingReschedule ? 'Menyimpan...' : 'Simpan Reschedule'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Tandai Pasien Gagal / Tidak Jadi Sunat */}
+      {failTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-rose-50">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-rose-600 text-white rounded-xl shadow-xs">
+                  <XCircle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 uppercase tracking-tight">
+                    Tandai Gagal / Tidak Jadi Sunat
+                  </h3>
+                  <p className="text-[11px] text-slate-600 font-mono font-bold">
+                    {failTarget.patient.rmNumber} · {failTarget.patient.fullName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFailTarget(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-white/80 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmFail} className="p-5 space-y-4 text-xs">
+              <div className="p-3 bg-rose-50/80 border border-rose-200 rounded-xl text-rose-900 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-black">Konfirmasi Pasien Batal / Gagal Sunat</div>
+                  <div className="text-[11px] text-rose-800 leading-relaxed">
+                    Jadwal awal: <strong>{failTarget.scheduledDate || '-'}</strong> ({failTarget.scheduledTime || '08:00'}). Status booking, antrean, dan tagihan terbuka akan ditandai batal (<strong>CANCELLED</strong>) sehingga tidak muncul sebagai antrean aktif atau pendapatan tertunda.
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1.5">
+                  Pilih Alasan Cepat:
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {[
+                    'Tidak datang tanpa kabar',
+                    'Tidak jadi sunat di tempat kita',
+                    'Batal karena kondisi kesehatan',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setFailReason(preset)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        failReason === preset
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Keterangan / Alasan Gagal:
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={failReason}
+                  onChange={(e) => setFailReason(e.target.value)}
+                  placeholder="Tuliskan alasan pasien gagal / tidak jadi khitan..."
+                  className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl text-slate-900 focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSubmittingFail}
+                  onClick={() => setFailTarget(null)}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Kembali
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingFail}
+                  className="px-5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl font-black shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>{isSubmittingFail ? 'Memproses...' : 'Ya, Tandai Gagal'}</span>
                 </button>
               </div>
             </form>

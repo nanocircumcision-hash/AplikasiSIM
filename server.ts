@@ -7783,6 +7783,12 @@ app.put('/api/bookings/:id', requireAuth, async (req: AuthRequest, res) => {
       patientSource, closingStaffId, closingStaffName, branchCode
     } = req.body;
 
+    if ((status === 'CANCELLED' || status === 'NO_SHOW') && existing[0].status === 'COMPLETED') {
+      return res.status(403).json({
+        error: 'Booking dengan tindakan yang sudah selesai tidak dapat dibatalkan atau ditandai gagal.',
+      });
+    }
+
     const updateFields: any = {};
     if (methodType !== undefined) updateFields.methodType = methodType;
     if (anesthesiaType !== undefined) updateFields.anesthesiaType = anesthesiaType;
@@ -7919,6 +7925,53 @@ app.put('/api/bookings/:id', requireAuth, async (req: AuthRequest, res) => {
               .where(eq(transactionItems.id, item.id));
           }
         }
+      } else if (status === 'CANCELLED' || status === 'NO_SHOW') {
+        const now = new Date();
+        const performer = req.user?.name || req.user?.email || 'Staff';
+        const cancelNote = typeof notes === 'string' && notes.trim()
+          ? notes.trim()
+          : 'Pasien gagal / tidak jadi sunat di klinik';
+
+        await db.update(queues)
+          .set({ status: 'CANCELLED' })
+          .where(and(eq(queues.bookingId, bookingId), notInArray(queues.status, ['COMPLETED', 'CANCELLED'])));
+
+        await db.update(circumcisionProcedures)
+          .set({ status: 'CANCELLED' })
+          .where(and(eq(circumcisionProcedures.bookingId, bookingId), notInArray(circumcisionProcedures.status, ['COMPLETED', 'CANCELLED'])));
+
+        const linkedInvs = await db.select().from(invoices)
+          .where(and(eq(invoices.bookingId, bookingId), notInArray(invoices.status, ['CANCELLED', 'REFUNDED'])));
+
+        for (const invItem of linkedInvs) {
+          await db.update(invoices)
+            .set({
+              status: 'CANCELLED',
+              voidReason: cancelNote,
+              voidedAt: now,
+              voidedBy: performer,
+              notes: `${invItem.notes ? invItem.notes + ' | ' : ''}BATAL/GAGAL: ${cancelNote}`,
+            })
+            .where(eq(invoices.id, invItem.id));
+
+          await db.update(payments)
+            .set({ recognitionStatus: 'REFUNDED', recognizedPeriodMonth: null })
+            .where(eq(payments.invoiceId, invItem.id));
+        }
+
+        await db.update(doctorFeeTransactions)
+          .set({
+            status: 'CANCELLED',
+            notes: `Dibatalkan karena jadwal gagal/batal sunat (${cancelNote})`,
+          })
+          .where(and(eq(doctorFeeTransactions.bookingId, bookingId), notInArray(doctorFeeTransactions.status, ['PAID', 'CANCELLED'])));
+
+        await db.update(employeeFeeTransactions)
+          .set({
+            status: 'CANCELLED',
+            notes: `Dibatalkan karena jadwal gagal/batal sunat (${cancelNote})`,
+          })
+          .where(and(eq(employeeFeeTransactions.bookingId, bookingId), notInArray(employeeFeeTransactions.status, ['PAID', 'CANCELLED'])));
       }
     }
 

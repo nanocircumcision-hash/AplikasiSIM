@@ -574,21 +574,6 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                           </button>
                         </>
                       )}
-                      {inv.status !== 'CANCELLED' &&
-                        inv.status !== 'VOID' &&
-                        (inv.paidAmount > 0 ||
-                          (inv.payments &&
-                            inv.payments.some((p) => p.recognitionStatus !== 'REFUNDED'))) && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditPaymentMethod(inv)}
-                            className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold inline-flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
-                            title="Edit Tipe Pembayaran (Transfer / QRIS / Tunai) tanpa membuat transaksi baru"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>Edit Tipe Bayar</span>
-                          </button>
-                        )}
                       <button
                         onClick={() => handleOpenPrint(inv, 'A4')}
                         className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border border-slate-200 shadow-2xs active:scale-95 whitespace-nowrap shrink-0"
@@ -1006,7 +991,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                                   title="Ubah tipe pembayaran (Transfer / QRIS / Tunai)"
                                 >
                                   <Edit3 className="w-2.5 h-2.5" />
-                                  <span>Edit Tipe</span>
+                                  <span>Edit Tipe Bayar</span>
                                 </button>
                               )}
                             </div>
@@ -1167,9 +1152,22 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                   </div>
 
                   {/* Riwayat Transaksi POS */}
-                  {selectedInvoice.payments && selectedInvoice.payments.length > 0 && (
+                  {selectedInvoice.payments && selectedInvoice.payments.length > 0 ? (
                     <div className="py-2 border-b border-dashed border-slate-400 text-[10px] space-y-0.5">
-                      <span className="font-bold block">Riwayat Transaksi:</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold block">Riwayat Transaksi:</span>
+                        {selectedInvoice.status !== 'CANCELLED' && selectedInvoice.status !== 'VOID' && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditPaymentMethod(selectedInvoice)}
+                            className="no-print inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[8.5px] font-sans font-bold uppercase cursor-pointer"
+                            title="Ubah tipe pembayaran (Transfer / QRIS / Tunai)"
+                          >
+                            <Edit3 className="w-2.5 h-2.5" />
+                            <span>Edit Tipe Bayar</span>
+                          </button>
+                        )}
+                      </div>
                       {selectedInvoice.payments.map((p, idx) => (
                         <div key={`thermal-pay-${p.id}-${idx}`} className="flex justify-between text-slate-600">
                           <span>• {p.paymentType} ({p.paymentMethod})</span>
@@ -1177,7 +1175,19 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                         </div>
                       ))}
                     </div>
-                  )}
+                  ) : selectedInvoice.paidAmount > 0 && selectedInvoice.status !== 'CANCELLED' && selectedInvoice.status !== 'VOID' ? (
+                    <div className="no-print py-2 border-b border-dashed border-slate-400 text-[10px] flex items-center justify-between gap-2">
+                      <span className="text-amber-800 font-sans font-bold text-[9px]">Metode belum tercatat</span>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditPaymentMethod(selectedInvoice)}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[8.5px] font-sans font-bold uppercase cursor-pointer"
+                      >
+                        <Edit3 className="w-2.5 h-2.5" />
+                        <span>Edit Tipe Bayar</span>
+                      </button>
+                    </div>
+                  ) : null}
 
                   <div className="text-center pt-3 text-[9.5px] text-slate-600 space-y-1">
                     <p className="font-bold">*** TERIMA KASIH ***</p>
