@@ -24,6 +24,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
   const { invoices, bookings, procedures, payInvoice, updateInvoicePaymentMethod, cancelInvoice, voidInvoice, getTransactionItems, currentUser, settings, branches, activeBranchCode, showToast } = useClinic();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [dateSort, setDateSort] = useState<'TODAY_FIRST' | 'DATE_DESC' | 'DATE_ASC'>('TODAY_FIRST');
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [invoiceItems, setInvoiceItems] = useState<TransactionItem[]>([]);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -98,16 +99,61 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
     }
   };
 
-  const filteredInvoices = invoices.filter((inv) => {
-    const matchesSearch = 
-      inv.invoiceNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      inv.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      inv.rmNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      inv.bookingNumber.toLowerCase().includes(searchTerm.toLowerCase());
-    
-    const matchesStatus = statusFilter === 'ALL' || inv.status === statusFilter;
-    return matchesSearch && matchesStatus;
-  });
+  const nowLocal = new Date();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const todayStr = `${nowLocal.getFullYear()}-${pad2(nowLocal.getMonth() + 1)}-${pad2(nowLocal.getDate())}`;
+
+  const getInvoiceDateKey = (inv: Invoice): string => {
+    const raw = String(inv.invoiceDate || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+    const created = String(inv.createdAt || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(created)) return created.slice(0, 10);
+    return '';
+  };
+
+  const filteredInvoices = invoices
+    .filter((inv) => {
+      const matchesSearch =
+        inv.invoiceNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        inv.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        inv.rmNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        inv.bookingNumber.toLowerCase().includes(searchTerm.toLowerCase());
+
+      const matchesStatus = statusFilter === 'ALL' || inv.status === statusFilter;
+      return matchesSearch && matchesStatus;
+    })
+    .sort((a, b) => {
+      const dateA = getInvoiceDateKey(a);
+      const dateB = getInvoiceDateKey(b);
+
+      if (dateSort === 'DATE_DESC') {
+        if (dateA !== dateB) return dateB.localeCompare(dateA);
+        return b.id - a.id;
+      }
+
+      if (dateSort === 'DATE_ASC') {
+        if (!dateA && dateB) return 1;
+        if (dateA && !dateB) return -1;
+        if (dateA !== dateB) return dateA.localeCompare(dateB);
+        return a.id - b.id;
+      }
+
+      // TODAY_FIRST: Prioritaskan tanggal hari ini di paling atas,
+      // lalu tanggal sebelumnya (terbaru dulu), lalu tanggal mendatang (terdekat dulu)
+      const getTier = (d: string) => {
+        if (!d) return 3;
+        if (d === todayStr) return 0;
+        if (d < todayStr) return 1;
+        return 2;
+      };
+      const tierA = getTier(dateA);
+      const tierB = getTier(dateB);
+      if (tierA !== tierB) return tierA - tierB;
+
+      if (tierA === 1 && dateA !== dateB) return dateB.localeCompare(dateA);
+      if (tierA === 2 && dateA !== dateB) return dateA.localeCompare(dateB);
+      return b.id - a.id;
+    });
 
   const PAYMENT_METHOD_OPTIONS: Array<{
     value: 'TRANSFER' | 'QRIS' | 'CASH';
@@ -438,11 +484,20 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
           />
         </div>
 
-        <div className="flex items-center gap-2.5 w-full sm:w-auto">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 w-full sm:w-auto">
+          <select
+            value={dateSort}
+            onChange={(e) => setDateSort(e.target.value as 'TODAY_FIRST' | 'DATE_DESC' | 'DATE_ASC')}
+            className="flex-1 sm:flex-initial py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all cursor-pointer"
+          >
+            <option value="TODAY_FIRST">Urutan: Hari Ini Dulu</option>
+            <option value="DATE_DESC">Urutan: Tanggal Terbaru</option>
+            <option value="DATE_ASC">Urutan: Tanggal Terlama</option>
+          </select>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all cursor-pointer"
+            className="flex-1 sm:flex-initial py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all cursor-pointer"
           >
             <option value="ALL">Semua Status Invoice</option>
             <option value="PAID">PAID (Lunas)</option>
@@ -477,11 +532,25 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                   </td>
                 </tr>
               ) : (
-                filteredInvoices.map((inv, idx) => (
-                  <tr key={`cashier-inv-${inv.id}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
+                filteredInvoices.map((inv, idx) => {
+                  const isTodayInvoice = getInvoiceDateKey(inv) === todayStr;
+                  return (
+                  <tr
+                    key={`cashier-inv-${inv.id}-${idx}`}
+                    className={`transition-colors ${
+                      isTodayInvoice ? 'bg-sky-50/35 hover:bg-sky-50/70' : 'hover:bg-slate-50/80'
+                    }`}
+                  >
                     <td className="py-3.5 px-4">
                       <div className="font-mono font-bold text-slate-900 text-xs">{inv.invoiceNumber}</div>
-                      <div className="text-[11px] text-slate-400 font-medium mt-0.5">{inv.invoiceDate}</div>
+                      <div className={`text-[11px] font-medium mt-0.5 flex items-center gap-1.5 flex-wrap ${isTodayInvoice ? 'text-sky-700 font-bold' : 'text-slate-400'}`}>
+                        <span>{inv.invoiceDate}</span>
+                        {isTodayInvoice && (
+                          <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            Hari Ini
+                          </span>
+                        )}
+                      </div>
                       <span className="inline-block mt-1 text-[9px] font-black px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 uppercase tracking-wider">
                         {inv.branchCode || 'PUSAT'}
                       </span>
@@ -603,7 +672,8 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

@@ -8551,7 +8551,7 @@ app.get('/api/invoices', requireAuth, async (req: AuthRequest, res) => {
     .leftJoin(patientCategories, eq(bookings.patientCategoryId, patientCategories.id))
     .leftJoin(circumcisionPackages, eq(bookings.packageId, circumcisionPackages.id))
     .leftJoin(doctors, eq(invoices.doctorId, doctors.id))
-    .orderBy(desc(invoices.id));
+    .orderBy(desc(invoices.invoiceDate), desc(invoices.id));
 
     // Also get payments for each invoice
     const allPayments = await db.select().from(payments).orderBy(desc(payments.id));
