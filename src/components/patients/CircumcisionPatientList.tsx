@@ -327,7 +327,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
   const isEditServiceAndPaymentLocked = patientToEdit ? isPatientTransactionLocked(patientToEdit.id) : false;
 
   const handleOpenEditModal = (p: CircumcisionPatient) => {
-    const linkedBk = bookings.find(b => b.patientId === p.id && b.status !== 'CANCELLED') || bookings.find(b => b.patientId === p.id);
+    const linkedBk =
+      bookings.find(b => b.patientId === p.id && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW') ||
+      bookings.find(b => b.patientId === p.id && b.status !== 'CANCELLED') ||
+      bookings.find(b => b.patientId === p.id);
     const linkedInv = invoices.find(
       (inv) => (linkedBk ? inv.bookingId === linkedBk.id : inv.patientId === p.id) && inv.status !== 'CANCELLED'
     );

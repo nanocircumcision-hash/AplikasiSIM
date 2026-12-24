@@ -556,7 +556,11 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         showToast(result.error || 'Gagal mendaftar pasien', 'error');
         return { success: false, error: result.error };
       }
-      showToast(`Pasien berhasil didaftarkan: No. RM ${result.rmNumber}`, 'success');
+      if (result.bookingWarning) {
+        showToast(result.bookingWarning, 'error');
+      } else {
+        showToast(`Pasien berhasil didaftarkan: No. RM ${result.rmNumber}`, 'success');
+      }
       await refreshAllData();
       return { success: true, patient: result };
     } catch (err: any) {
@@ -577,7 +581,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         showToast(result.error || 'Gagal mengubah data pasien', 'error');
         return { success: false, error: result.error };
       }
-      showToast('Data pasien berhasil diperbarui', 'success');
+      showToast(result.message || 'Data pasien berhasil diperbarui', 'success');
       await refreshAllData();
       return { success: true };
     } catch (err: any) {

@@ -6854,6 +6854,12 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
         );
       } catch (bkErr: any) {
         console.error('Failed to auto-create booking for patient:', bkErr);
+        await recordAudit('AUTO_BOOKING_ERROR', 'PATIENT', rmNumber, req.user?.email || 'Staff', `Gagal auto-booking: ${bkErr?.message || String(bkErr)}`);
+        return res.json({
+          ...createdPatient,
+          autoBooking: null,
+          bookingWarning: 'Pasien tersimpan, tetapi gagal membuat jadwal booking otomatis: ' + (bkErr?.message || String(bkErr)),
+        });
       }
     }
 
@@ -6894,7 +6900,10 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
     const linkedBookings = await db.select().from(bookings).where(eq(bookings.patientId, patientId)).orderBy(desc(bookings.id));
     let patientLockStatus: Awaited<ReturnType<typeof getBookingLockStatus>> | null = null;
     if (linkedBookings.length > 0) {
-      const targetBooking = linkedBookings.find(b => b.status !== 'CANCELLED') || linkedBookings[0];
+      const targetBooking =
+        linkedBookings.find(b => b.status !== 'CANCELLED' && b.status !== 'NO_SHOW') ||
+        linkedBookings.find(b => b.status !== 'CANCELLED') ||
+        linkedBookings[0];
       patientLockStatus = await getBookingLockStatus(targetBooking.id);
 
       if (patientLockStatus.isFinalizedLocked) {
@@ -6985,15 +6994,27 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     // 3. Cascade Update to Linked Bookings, Procedures, Invoices, Queues
+    let syncedBooking: {
+      id: number;
+      bookingNumber: string;
+      bookingDate: string;
+      bookingTime: string;
+      status: string;
+      branchCode: string | null;
+    } | null = null;
+
     if (linkedBookings.length > 0) {
-      const targetBooking = linkedBookings.find(b => b.status !== 'CANCELLED') || linkedBookings[0];
+      const targetBooking =
+        linkedBookings.find(b => b.status !== 'CANCELLED' && b.status !== 'NO_SHOW') ||
+        linkedBookings.find(b => b.status !== 'CANCELLED') ||
+        linkedBookings[0];
 
       if (patientLockStatus?.isFinalizedLocked) {
         await recordAudit('UPDATE', 'PATIENT', current.rmNumber, req.user?.email || 'Staff', `Edit biodata pasien terkunci (layanan & pembayaran tidak diubah): ${fullName || current.fullName}`);
         return res.json({ success: true, lockedFinals: true, message: 'Biodata pasien berhasil diperbarui (Metode & Pembayaran tetap terkunci karena tindakan selesai dan lunas)' });
       }
 
-      // Resolve Patient Category (REG vs VIP)
+      // Resolve Patient Category (REG vs VIP) & validate FK exists
       let catId = targetBooking.patientCategoryId;
       if (patientCategoryId) {
         catId = Number(patientCategoryId);
@@ -7001,8 +7022,17 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         const catStr = String(packageCategory || plannedPackageCategory).toUpperCase();
         catId = catStr.includes('VIP') ? 2 : 1;
       }
+      const existingCat = await db.select().from(patientCategories).where(eq(patientCategories.id, catId)).limit(1);
+      if (existingCat.length === 0) {
+        const allCats = await db.select().from(patientCategories).limit(10);
+        const catStr = String(packageCategory || plannedPackageCategory || '').toUpperCase();
+        const fallbackCat =
+          (catStr.includes('VIP') ? allCats.find(c => (c.code || '').toUpperCase().includes('VIP') || (c.name || '').toUpperCase().includes('VIP')) : allCats.find(c => (c.code || '').toUpperCase().includes('REG'))) ||
+          allCats[0];
+        if (fallbackCat) catId = fallbackCat.id;
+      }
 
-      // Resolve Package & Method
+      // Resolve Package & Method & validate FK exists
       let pkgId = targetBooking.packageId;
       let methodStr = targetBooking.methodType || 'Glans Pro Bipolar Pen Sealer';
       if (packageId || plannedPackageId) {
@@ -7021,16 +7051,26 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
           pkgId = matchedPkg[0].id;
         }
       }
+      const existingPkg = await db.select().from(circumcisionPackages).where(eq(circumcisionPackages.id, pkgId)).limit(1);
+      if (existingPkg.length === 0) {
+        const firstPkg = await db.select().from(circumcisionPackages).limit(1);
+        if (firstPkg.length > 0) pkgId = firstPkg[0].id;
+      }
 
-      // Resolve Doctor
+      // Resolve Doctor & validate FK exists
       let docId = targetBooking.doctorId;
       if (doctorId || plannedDoctorId) {
         docId = Number(doctorId || plannedDoctorId);
       }
+      const existingDoc = await db.select().from(doctors).where(eq(doctors.id, docId)).limit(1);
+      if (existingDoc.length === 0) {
+        const firstDoc = await db.select().from(doctors).where(eq(doctors.isActive, true)).limit(1);
+        if (firstDoc.length > 0) docId = firstDoc[0].id;
+      }
 
-      // Resolve Date & Time
-      const dateStr = plannedProcedureDate || bookingDate || targetBooking.bookingDate;
-      const timeStr = plannedProcedureTime || bookingTime || targetBooking.bookingTime;
+      // Resolve Date & Time (strictly trimmed YYYY-MM-DD & HH:mm)
+      const dateStr = String(plannedProcedureDate || bookingDate || targetBooking.bookingDate).trim();
+      const timeStr = String(plannedProcedureTime || bookingTime || targetBooking.bookingTime).trim();
       const anesthesiaStr = plannedAnesthesiaType !== undefined ? plannedAnesthesiaType : (anesthesiaType !== undefined ? anesthesiaType : targetBooking.anesthesiaType);
 
       // Resolve Price Snapshot
@@ -7070,8 +7110,18 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         }
       }
 
+      // Reactivate CANCELLED/NO_SHOW bookings when schedule is updated via Edit Data Pasien
+      const scheduleChanged = dateStr !== targetBooking.bookingDate || timeStr !== targetBooking.bookingTime;
+      let nextBookingStatus = targetBooking.status;
+      if (targetBooking.status === 'BOOKED' && finalDp > 0) {
+        nextBookingStatus = 'DP_PAID';
+      } else if ((targetBooking.status === 'CANCELLED' || targetBooking.status === 'NO_SHOW') && (plannedProcedureDate || bookingDate)) {
+        nextBookingStatus = finalDp > 0 ? 'DP_PAID' : 'BOOKED';
+      }
+      const syncedBranchCode = current.branchCode || targetBooking.branchCode || 'PUSAT';
+
       // Update Booking
-      await db.update(bookings).set({
+      const updatedBookingRows = await db.update(bookings).set({
         patientCategoryId: catId,
         packageId: pkgId,
         doctorId: docId,
@@ -7087,8 +7137,29 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         patientSource: patientSource || targetBooking.patientSource,
         closingStaffId: resolvedStaffId,
         closingStaffName: resolvedStaffName,
-        status: (targetBooking.status === 'BOOKED' && finalDp > 0) ? 'DP_PAID' : targetBooking.status,
-      }).where(eq(bookings.id, targetBooking.id));
+        status: nextBookingStatus,
+        branchCode: syncedBranchCode,
+      }).where(eq(bookings.id, targetBooking.id)).returning();
+
+      if (updatedBookingRows[0]) {
+        syncedBooking = {
+          id: updatedBookingRows[0].id,
+          bookingNumber: updatedBookingRows[0].bookingNumber,
+          bookingDate: updatedBookingRows[0].bookingDate,
+          bookingTime: updatedBookingRows[0].bookingTime,
+          status: updatedBookingRows[0].status,
+          branchCode: updatedBookingRows[0].branchCode,
+        };
+      }
+
+      if (scheduleChanged || nextBookingStatus !== targetBooking.status) {
+        await db.insert(bookingStatusHistory).values({
+          bookingId: targetBooking.id,
+          status: nextBookingStatus,
+          changedBy: req.user?.name || req.user?.email || 'Staff',
+          notes: `Jadwal diperbarui dari Edit Data Pasien: ${dateStr} ${timeStr} WIB`,
+        });
+      }
 
       // Update Procedures (Ruang Tindakan)
       await db.update(circumcisionProcedures).set({
@@ -7181,108 +7252,181 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
       await ensureIncludedItemsForBooking(targetBooking.id);
     } else if (plannedProcedureDate || bookingDate) {
       // Pasien belum memiliki booking, buatkan booking otomatis saat diedit jika menyertakan tanggal tindakan
-      try {
-        const cleanBookingDate = String(plannedProcedureDate || bookingDate).trim();
-        const cleanBookingTime = String(plannedProcedureTime || bookingTime || '08:00').trim();
-        let catId = (packageCategory || plannedPackageCategory || '').toUpperCase().includes('VIP') ? 2 : 1;
-        let pkgId = plannedPackageId || packageId ? Number(plannedPackageId || packageId) : 1;
-        const methodStr = plannedMethodType || methodType || 'Glans Pro Bipolar Pen Sealer';
+      const cleanBookingDate = String(plannedProcedureDate || bookingDate).trim();
+      const cleanBookingTime = String(plannedProcedureTime || bookingTime || '08:00').trim();
 
-        let docId = plannedDoctorId || doctorId ? Number(plannedDoctorId || doctorId) : null;
-        if (!docId) {
-          const activeDocs = await db.select().from(doctors).where(eq(doctors.isActive, true)).limit(1);
-          docId = activeDocs[0]?.id || 1;
-        }
-
-        const priceRecords = await db.select().from(packagePrices).where(and(
-          eq(packagePrices.packageId, pkgId),
-          eq(packagePrices.patientCategoryId, catId),
-          eq(packagePrices.isActive, true)
-        ));
-        let packagePriceVal = priceRecords.length > 0 ? priceRecords[0].price : (catId === 2 ? 2500000 : 1800000);
-        if (plannedPackagePrice || packagePrice) {
-          packagePriceVal = Number(plannedPackagePrice || packagePrice);
-        }
-
-        const disc = Number(discountAmount || 0);
-        const total = Math.max(0, packagePriceVal - disc);
-        const dp = Number(dpAmount || 0);
-        const remaining = Math.max(0, total - dp);
-        const bookingNumber = await generateBookingNumber();
-        const initialStatus = dp > 0 ? 'DP_PAID' : 'BOOKED';
-
-        const branchFilter = getBranchFilter(req);
-        const targetBranch = current.branchCode || (branchFilter !== 'ALL' ? branchFilter : 'PUSAT');
-
-        const insertedBooking = await db.insert(bookings).values({
-          bookingNumber,
-          patientId,
-          guardianId: current.guardianId,
-          patientCategoryId: catId,
-          packageId: pkgId,
-          doctorId: docId,
-          bookingDate: cleanBookingDate,
-          bookingTime: cleanBookingTime,
-          methodType: methodStr,
-          anesthesiaType: plannedAnesthesiaType || anesthesiaType || 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)',
-          packagePriceSnapshot: packagePriceVal,
-          discountAmount: disc,
-          totalAmount: total,
-          dpAmount: dp,
-          remainingAmount: remaining,
-          patientSource: patientSource || 'WhatsApp / Chat Pendaftaran',
-          closingStaffId: closingStaffId ? Number(closingStaffId) : null,
-          closingStaffName: closingStaffName || null,
-          notes: notes || `Booking dari edit pasien ${current.fullName}`,
-          status: initialStatus,
-          branchCode: targetBranch,
-        }).returning();
-
-        const newBk = insertedBooking[0];
-        const invoiceNumber = await generateInvoiceNumber();
-        const invoiceStatus = dp >= total ? 'PAID' : dp > 0 ? 'PARTIAL' : 'UNPAID';
-
-        const newInv = await db.insert(invoices).values({
-          invoiceNumber,
-          bookingId: newBk.id,
-          patientId,
-          doctorId: docId,
-          invoiceDate: cleanBookingDate,
-          subtotal: packagePriceVal,
-          discount: disc,
-          totalAmount: total,
-          paidAmount: dp,
-          remainingAmount: remaining,
-          status: invoiceStatus,
-          notes: `Invoice dari edit booking pasien ${current.fullName}`,
-          branchCode: targetBranch,
-        }).returning();
-
-        if (dp > 0) {
-          const payNum = `PAY-${invoiceNumber.replace('INV-', '')}`;
-          await db.insert(payments).values({
-            paymentNumber: payNum,
-            invoiceId: newInv[0].id,
-            paymentDate: cleanBookingDate,
-            paymentTime: new Date().toTimeString().split(' ')[0],
-            amount: dp,
-            paymentMethod: paymentMethod || 'TRANSFER',
-            paymentType: 'DP',
-            referenceNumber: `DP-${bookingNumber}`,
-            receivedBy: req.user?.name || 'Staff Pendaftaran',
-            branchCode: targetBranch,
-            recognitionStatus: 'DEFERRED',
-            recognizedPeriodMonth: null,
-            procedureId: null,
-          });
-        }
-      } catch (autoBkErr) {
-        console.error('Error creating booking from patient edit:', autoBkErr);
+      // Pastikan guardianId valid (bookings.guardian_id NOT NULL FK)
+      let targetGuardianId = current.guardianId;
+      if (targetGuardianId) {
+        const gCheck = await db.select().from(guardians).where(eq(guardians.id, targetGuardianId)).limit(1);
+        if (gCheck.length === 0) targetGuardianId = null as any;
       }
+      if (!targetGuardianId) {
+        const createdG = await db.insert(guardians).values({
+          name: guardianName || fatherName || current.fullName || 'Orang Tua / Wali',
+          phone: guardianPhone || phone || current.phone || '-',
+          relationship: guardianRelationship || 'Ayah Kandung',
+          fatherName: fatherName || null,
+          motherName: motherName || null,
+          address: address || current.address || '-',
+          branchCode: current.branchCode || 'PUSAT',
+        }).returning();
+        targetGuardianId = createdG[0].id;
+        await db.update(patients).set({ guardianId: targetGuardianId }).where(eq(patients.id, patientId));
+      }
+
+      // Validate Category FK
+      const wantsVip = (packageCategory || plannedPackageCategory || '').toUpperCase().includes('VIP');
+      let catId = wantsVip ? 2 : 1;
+      const catCheck = await db.select().from(patientCategories).where(eq(patientCategories.id, catId)).limit(1);
+      if (catCheck.length === 0) {
+        const allCats = await db.select().from(patientCategories).limit(10);
+        const matchedCat = (wantsVip ? allCats.find(c => (c.code || '').toUpperCase().includes('VIP')) : allCats.find(c => (c.code || '').toUpperCase().includes('REG'))) || allCats[0];
+        if (!matchedCat) {
+          return res.status(500).json({ error: 'Gagal membuat booking: Master kategori pasien (REG/VIP) belum tersedia.' });
+        }
+        catId = matchedCat.id;
+      }
+
+      // Validate Package FK
+      let pkgId = plannedPackageId || packageId ? Number(plannedPackageId || packageId) : 1;
+      const methodStr = plannedMethodType || methodType || 'Glans Pro Bipolar Pen Sealer';
+      const pkgCheck = await db.select().from(circumcisionPackages).where(eq(circumcisionPackages.id, pkgId)).limit(1);
+      if (pkgCheck.length === 0) {
+        const firstWord = String(methodStr).trim().split(' ')[0] || 'Glans';
+        const matchedPkg = await db.select().from(circumcisionPackages).where(ilike(circumcisionPackages.name, `%${firstWord}%`)).limit(1);
+        const fallbackPkg = matchedPkg[0] || (await db.select().from(circumcisionPackages).limit(1))[0];
+        if (!fallbackPkg) {
+          return res.status(500).json({ error: 'Gagal membuat booking: Master paket khitan belum tersedia.' });
+        }
+        pkgId = fallbackPkg.id;
+      }
+
+      // Validate Doctor FK
+      let docId = plannedDoctorId || doctorId ? Number(plannedDoctorId || doctorId) : null;
+      if (docId) {
+        const docCheck = await db.select().from(doctors).where(eq(doctors.id, docId)).limit(1);
+        if (docCheck.length === 0) docId = null;
+      }
+      if (!docId) {
+        const activeDocs = await db.select().from(doctors).where(eq(doctors.isActive, true)).limit(1);
+        const anyDoc = activeDocs[0] || (await db.select().from(doctors).limit(1))[0];
+        if (!anyDoc) {
+          return res.status(500).json({ error: 'Gagal membuat booking: Master dokter operator belum tersedia.' });
+        }
+        docId = anyDoc.id;
+      }
+
+      const priceRecords = await db.select().from(packagePrices).where(and(
+        eq(packagePrices.packageId, pkgId),
+        eq(packagePrices.patientCategoryId, catId),
+        eq(packagePrices.isActive, true)
+      ));
+      let packagePriceVal = priceRecords.length > 0 ? priceRecords[0].price : (wantsVip ? 2500000 : 1800000);
+      if (plannedPackagePrice || packagePrice) {
+        packagePriceVal = Number(plannedPackagePrice || packagePrice);
+      }
+
+      const disc = Number(discountAmount || 0);
+      const total = Math.max(0, packagePriceVal - disc);
+      const dp = Number(dpAmount || 0);
+      const remaining = Math.max(0, total - dp);
+      const bookingNumber = await generateBookingNumber();
+      const initialStatus = dp > 0 ? 'DP_PAID' : 'BOOKED';
+
+      const branchFilter = getBranchFilter(req);
+      const targetBranch = current.branchCode || (branchFilter !== 'ALL' ? branchFilter : 'PUSAT');
+
+      const insertedBooking = await db.insert(bookings).values({
+        bookingNumber,
+        patientId,
+        guardianId: targetGuardianId,
+        patientCategoryId: catId,
+        packageId: pkgId,
+        doctorId: docId,
+        bookingDate: cleanBookingDate,
+        bookingTime: cleanBookingTime,
+        methodType: methodStr,
+        anesthesiaType: plannedAnesthesiaType || anesthesiaType || 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)',
+        packagePriceSnapshot: packagePriceVal,
+        discountAmount: disc,
+        totalAmount: total,
+        dpAmount: dp,
+        remainingAmount: remaining,
+        patientSource: patientSource || 'WhatsApp / Chat Pendaftaran',
+        closingStaffId: closingStaffId ? Number(closingStaffId) : null,
+        closingStaffName: closingStaffName || null,
+        notes: notes || `Booking dari edit pasien ${current.fullName}`,
+        status: initialStatus,
+        branchCode: targetBranch,
+      }).returning();
+
+      const newBk = insertedBooking[0];
+      syncedBooking = {
+        id: newBk.id,
+        bookingNumber: newBk.bookingNumber,
+        bookingDate: newBk.bookingDate,
+        bookingTime: newBk.bookingTime,
+        status: newBk.status,
+        branchCode: newBk.branchCode,
+      };
+
+      await db.insert(bookingStatusHistory).values({
+        bookingId: newBk.id,
+        status: initialStatus,
+        changedBy: req.user?.name || req.user?.email || 'Staff',
+        notes: `Booking otomatis dibuat dari Edit Data Pasien (${cleanBookingDate} ${cleanBookingTime} WIB)`,
+      });
+
+      const invoiceNumber = await generateInvoiceNumber();
+      const invoiceStatus = dp >= total ? 'PAID' : dp > 0 ? 'PARTIAL' : 'UNPAID';
+
+      const newInv = await db.insert(invoices).values({
+        invoiceNumber,
+        bookingId: newBk.id,
+        patientId,
+        doctorId: docId,
+        invoiceDate: cleanBookingDate,
+        subtotal: packagePriceVal,
+        discount: disc,
+        totalAmount: total,
+        paidAmount: dp,
+        remainingAmount: remaining,
+        status: invoiceStatus,
+        notes: `Invoice dari edit booking pasien ${current.fullName}`,
+        branchCode: targetBranch,
+      }).returning();
+
+      if (dp > 0) {
+        const payNum = `PAY-${invoiceNumber.replace('INV-', '')}`;
+        await db.insert(payments).values({
+          paymentNumber: payNum,
+          invoiceId: newInv[0].id,
+          paymentDate: cleanBookingDate,
+          paymentTime: new Date().toTimeString().split(' ')[0],
+          amount: dp,
+          paymentMethod: paymentMethod || 'TRANSFER',
+          paymentType: 'DP',
+          referenceNumber: `DP-${bookingNumber}`,
+          receivedBy: req.user?.name || 'Staff Pendaftaran',
+          branchCode: targetBranch,
+          recognitionStatus: 'DEFERRED',
+          recognizedPeriodMonth: null,
+          procedureId: null,
+        });
+      }
+
+      await ensureIncludedItemsForBooking(newBk.id);
     }
 
     await recordAudit('UPDATE', 'PATIENT', current.rmNumber, req.user?.email || 'Staff', `Edit data pasien & sinkronisasi booking/tindakan/kasir: ${fullName || current.fullName}`);
-    res.json({ success: true, message: 'Data pasien dan seluruh modul terkait berhasil disinkronkan' });
+    res.json({
+      success: true,
+      syncedBooking,
+      message: syncedBooking
+        ? `Data pasien & jadwal booking (${syncedBooking.bookingDate} ${syncedBooking.bookingTime} WIB) berhasil disinkronkan`
+        : 'Data pasien berhasil diperbarui',
+    });
   } catch (err: any) {
     console.error('Update patient error:', err);
     res.status(500).json({ error: 'Gagal memperbarui data pasien: ' + (err.message || String(err)) });
@@ -7568,16 +7712,16 @@ app.get('/api/bookings', requireAuth, async (req: AuthRequest, res) => {
       rmNumber: patients.rmNumber,
       patientAge: patients.ageYears,
       guardianId: bookings.guardianId,
-      guardianName: guardians.name,
-      guardianPhone: guardians.phone,
+      guardianName: sql<string>`COALESCE(${guardians.name}, 'Orang Tua / Wali')`,
+      guardianPhone: sql<string>`COALESCE(${guardians.phone}, ${patients.phone}, '-')`,
       patientCategoryId: bookings.patientCategoryId,
-      categoryCode: patientCategories.code,
-      categoryName: patientCategories.name,
+      categoryCode: sql<string>`COALESCE(${patientCategories.code}, 'REG')`,
+      categoryName: sql<string>`COALESCE(${patientCategories.name}, 'Reguler')`,
       packageId: bookings.packageId,
-      packageName: circumcisionPackages.name,
-      packageCode: circumcisionPackages.code,
+      packageName: sql<string>`COALESCE(${circumcisionPackages.name}, ${bookings.methodType}, 'Paket Khitan')`,
+      packageCode: sql<string>`COALESCE(${circumcisionPackages.code}, 'PKG')`,
       doctorId: bookings.doctorId,
-      doctorName: doctors.name,
+      doctorName: sql<string>`COALESCE(${doctors.name}, 'Dokter Operator')`,
       packagePriceSnapshot: bookings.packagePriceSnapshot,
       methodType: bookings.methodType,
       anesthesiaType: bookings.anesthesiaType,
@@ -7595,10 +7739,10 @@ app.get('/api/bookings', requireAuth, async (req: AuthRequest, res) => {
     })
     .from(bookings)
     .innerJoin(patients, eq(bookings.patientId, patients.id))
-    .innerJoin(guardians, eq(bookings.guardianId, guardians.id))
-    .innerJoin(patientCategories, eq(bookings.patientCategoryId, patientCategories.id))
-    .innerJoin(circumcisionPackages, eq(bookings.packageId, circumcisionPackages.id))
-    .innerJoin(doctors, eq(bookings.doctorId, doctors.id))
+    .leftJoin(guardians, eq(bookings.guardianId, guardians.id))
+    .leftJoin(patientCategories, eq(bookings.patientCategoryId, patientCategories.id))
+    .leftJoin(circumcisionPackages, eq(bookings.packageId, circumcisionPackages.id))
+    .leftJoin(doctors, eq(bookings.doctorId, doctors.id))
     .orderBy(desc(bookings.bookingDate), bookings.bookingTime);
 
     const branchFilter = getBranchFilter(req);
