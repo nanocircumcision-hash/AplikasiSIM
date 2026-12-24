@@ -1469,6 +1469,48 @@ async function syncAllCriticalSequences(): Promise<string[]> {
   return logs;
 }
 
+async function buildScheduleConflictMessage(
+  doctorId: number,
+  bookingDate: string,
+  bookingTime: string,
+  excludeBookingId?: number
+): Promise<string> {
+  try {
+    const conflicts = await db.select({
+      bookingId: bookings.id,
+      bookingNumber: bookings.bookingNumber,
+      bookingStatus: bookings.status,
+      patientName: patients.fullName,
+      rmNumber: patients.rmNumber,
+      doctorName: doctors.name,
+    })
+      .from(bookings)
+      .leftJoin(patients, eq(bookings.patientId, patients.id))
+      .leftJoin(doctors, eq(bookings.doctorId, doctors.id))
+      .where(and(
+        eq(bookings.doctorId, doctorId),
+        eq(bookings.bookingDate, bookingDate),
+        eq(bookings.bookingTime, bookingTime),
+        notInArray(bookings.status, ['CANCELLED', 'NO_SHOW'])
+      ))
+      .limit(5);
+
+    const other = conflicts.find(c => !excludeBookingId || c.bookingId !== excludeBookingId);
+    if (other) {
+      const docLabel = other.doctorName || `Dokter #${doctorId}`;
+      const patLabel = other.patientName ? `${other.patientName} (${other.rmNumber || other.bookingNumber})` : other.bookingNumber;
+      return `Jadwal bentrok: ${docLabel} sudah memiliki jadwal atas nama ${patLabel} pada ${bookingDate} jam ${bookingTime} WIB (status: ${other.bookingStatus}). Silakan pilih jam atau dokter lain.`;
+    }
+  } catch {}
+  return `Jadwal bentrok: Dokter sudah memiliki jadwal tindakan pada ${bookingDate} jam ${bookingTime} WIB. Silakan pilih jam atau dokter lain.`;
+}
+
+function isDoctorScheduleConflict(err: any): boolean {
+  const { isUnique, constraint } = isPgUniqueViolation(err);
+  const fullText = `${constraint} ${err?.cause?.message || ''} ${err?.message || ''}`.toLowerCase();
+  return isUnique && fullText.includes('idx_active_doctor_schedule_conflict');
+}
+
 async function insertBookingSafely(
   values: Omit<typeof bookings.$inferInsert, 'bookingNumber'>
 ): Promise<typeof bookings.$inferSelect> {
@@ -1485,6 +1527,14 @@ async function insertBookingSafely(
       return rows[0];
     } catch (err: any) {
       lastErr = err;
+      if (isDoctorScheduleConflict(err)) {
+        const conflictErr: any = new Error(
+          await buildScheduleConflictMessage(values.doctorId, values.bookingDate, values.bookingTime)
+        );
+        conflictErr.statusCode = 409;
+        conflictErr.isScheduleConflict = true;
+        throw conflictErr;
+      }
       const { isUnique, constraint } = isPgUniqueViolation(err);
       if (isUnique) {
         console.warn(`[insertBookingSafely] Attempt ${attempt} hit unique violation (${constraint || 'unknown'}). Syncing sequence & retrying...`);
@@ -6981,13 +7031,15 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
           `Auto-booking saat pendaftaran: ${createdPatient.fullName} (${cleanBookingDate} ${cleanBookingTime}, Metode: ${methodStr}, Bius: ${chosenAnesthesia})`
         );
       } catch (bkErr: any) {
-        const readableErr = formatDbError(bkErr);
+        const readableErr = bkErr?.isScheduleConflict ? bkErr.message : formatDbError(bkErr);
         console.error('Failed to auto-create booking for patient:', readableErr);
         await recordAudit('AUTO_BOOKING_ERROR', 'PATIENT', rmNumber, req.user?.email || 'Staff', `Gagal auto-booking: ${readableErr}`);
         return res.json({
           ...createdPatient,
           autoBooking: null,
-          bookingWarning: 'Pasien tersimpan, tetapi gagal membuat jadwal booking otomatis: ' + readableErr,
+          bookingWarning: bkErr?.isScheduleConflict
+            ? `Pasien tersimpan, tetapi gagal membuat jadwal booking otomatis — ${readableErr}`
+            : 'Pasien tersimpan, tetapi gagal membuat jadwal booking otomatis: ' + readableErr,
         });
       }
     }
@@ -7557,6 +7609,18 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         : 'Data pasien berhasil diperbarui',
     });
   } catch (err: any) {
+    if (err?.isScheduleConflict) {
+      return res.status(409).json({ error: err.message });
+    }
+    if (isDoctorScheduleConflict(err)) {
+      const bDate = String(req.body?.plannedProcedureDate || req.body?.bookingDate || '').trim();
+      const bTime = String(req.body?.plannedProcedureTime || req.body?.bookingTime || '').trim();
+      const bDoc = Number(req.body?.plannedDoctorId || req.body?.doctorId || 0);
+      const msg = (bDoc && bDate && bTime)
+        ? await buildScheduleConflictMessage(bDoc, bDate, bTime)
+        : 'Jadwal bentrok: Dokter sudah memiliki jadwal tindakan pada tanggal dan jam tersebut. Silakan pilih jam atau dokter lain.';
+      return res.status(409).json({ error: msg });
+    }
     const readableErr = formatDbError(err);
     console.error('Update patient error:', readableErr);
     res.status(500).json({ error: 'Gagal memperbarui data pasien: ' + readableErr });
@@ -8027,11 +8091,12 @@ app.post('/api/bookings', requireAuth, async (req: AuthRequest, res) => {
     await recordAudit('CREATE', 'BOOKING', bookingNumber, req.user?.email || 'Staff', `Booking baru pasien ${patientId} total Rp ${total}`);
     res.json({ booking, invoice });
   } catch (err: any) {
-    console.error('Error creating booking:', err);
-    if (err?.code === '23505' || String(err?.message || '').includes('idx_active_doctor_schedule_conflict')) {
-      return res.status(400).json({ error: 'Dokter sudah memiliki jadwal tindakan pada tanggal dan jam tersebut. Silakan pilih jam atau dokter lain.' });
+    console.error('Error creating booking:', formatDbError(err));
+    if (isDoctorScheduleConflict(err)) {
+      const msg = await buildScheduleConflictMessage(Number(req.body?.doctorId), String(req.body?.bookingDate || ''), String(req.body?.bookingTime || ''));
+      return res.status(409).json({ error: msg });
     }
-    res.status(500).json({ error: err?.message || 'Gagal membuat booking baru' });
+    res.status(500).json({ error: formatDbError(err) || 'Gagal membuat booking baru' });
   }
 });
 
