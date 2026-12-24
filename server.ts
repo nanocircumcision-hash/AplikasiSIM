@@ -1392,7 +1392,137 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_users_is_ghost_active ON users(is_ghost, is_active)`);
   } catch {}
 
+  // 15. Auto-sync PostgreSQL SERIAL sequences to avoid duplicate pkey errors after imports/restores
+  const seqLogs = await syncAllCriticalSequences();
+  logs.push(...seqLogs);
+
   return logs;
+}
+
+// Extract real PostgreSQL error details hidden inside Drizzle's wrapped `err.cause`
+function formatDbError(err: any): string {
+  if (!err) return 'Unknown database error';
+  const cause = err?.cause || err?.originalError || null;
+  const code = cause?.code || err?.code;
+  const constraint = cause?.constraint || err?.constraint;
+  const detail = cause?.detail || err?.detail;
+  const rootMsg = cause?.message || err?.message || String(err);
+
+  const parts: string[] = [];
+  if (code) parts.push(`[${code}]`);
+  parts.push(rootMsg);
+  if (constraint) parts.push(`(constraint: ${constraint})`);
+  if (detail) parts.push(`— ${detail}`);
+  return parts.join(' ');
+}
+
+function isPgUniqueViolation(err: any): { isUnique: boolean; constraint: string } {
+  const cause = err?.cause || err?.originalError || err;
+  const code = cause?.code || err?.code;
+  const constraint = String(cause?.constraint || err?.constraint || '');
+  const msg = String(cause?.message || err?.message || '').toLowerCase();
+  const isUnique = code === '23505' || msg.includes('duplicate key value violates unique constraint');
+  return { isUnique, constraint };
+}
+
+const ALLOWED_SEQUENCE_TABLES = [
+  'branches', 'users', 'guardians', 'patients', 'patient_categories',
+  'circumcision_packages', 'package_prices', 'circumcision_methods',
+  'doctors', 'doctor_schedules', 'doctor_fee_rules', 'doctor_method_fee_rules',
+  'bookings', 'booking_status_history', 'queues', 'circumcision_procedures',
+  'informed_consents', 'certificates', 'invoices', 'payments',
+  'doctor_fee_transactions', 'expense_categories', 'expense_transactions',
+  'follow_ups', 'audit_logs', 'products', 'package_included_items',
+  'stock_movements', 'transaction_items', 'employees', 'employee_fee_rules',
+  'employee_fee_transactions', 'employee_overtimes', 'payrolls',
+];
+
+async function syncSerialSequence(tableName: string): Promise<void> {
+  if (!ALLOWED_SEQUENCE_TABLES.includes(tableName)) return;
+  try {
+    const seqRes = await pool.query(`SELECT pg_get_serial_sequence($1, 'id') AS seq_name`, [tableName]);
+    const seqName = seqRes.rows[0]?.seq_name;
+    if (!seqName) return;
+    const maxRes = await pool.query(`SELECT MAX(id) AS max_id, COUNT(*) AS cnt FROM "${tableName}"`);
+    const maxId = Number(maxRes.rows[0]?.max_id || 0);
+    const cnt = Number(maxRes.rows[0]?.cnt || 0);
+    if (cnt > 0 && maxId > 0) {
+      await pool.query(`SELECT setval($1, $2, true)`, [seqName, maxId]);
+    } else {
+      await pool.query(`SELECT setval($1, 1, false)`, [seqName]);
+    }
+  } catch (err) {
+    console.warn(`[Sequence Sync] Gagal menyinkronkan sequence "${tableName}":`, formatDbError(err));
+  }
+}
+
+async function syncAllCriticalSequences(): Promise<string[]> {
+  const logs: string[] = [];
+  for (const tbl of ALLOWED_SEQUENCE_TABLES) {
+    try {
+      await syncSerialSequence(tbl);
+      logs.push(`✓ Sequence "${tbl}_id_seq" tersinkron`);
+    } catch (err: any) {
+      logs.push(`! Sequence "${tbl}": ${formatDbError(err)}`);
+    }
+  }
+  return logs;
+}
+
+async function insertBookingSafely(
+  values: Omit<typeof bookings.$inferInsert, 'bookingNumber'>
+): Promise<typeof bookings.$inferSelect> {
+  let lastErr: any;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const candidateNumber = attempt === 1
+      ? await generateBookingNumber()
+      : `${await generateBookingNumber()}-${attempt}`;
+    try {
+      const rows = await db.insert(bookings).values({
+        ...values,
+        bookingNumber: candidateNumber,
+      }).returning();
+      return rows[0];
+    } catch (err: any) {
+      lastErr = err;
+      const { isUnique, constraint } = isPgUniqueViolation(err);
+      if (isUnique) {
+        console.warn(`[insertBookingSafely] Attempt ${attempt} hit unique violation (${constraint || 'unknown'}). Syncing sequence & retrying...`);
+        await syncSerialSequence('bookings');
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function insertInvoiceSafely(
+  values: Omit<typeof invoices.$inferInsert, 'invoiceNumber'>
+): Promise<typeof invoices.$inferSelect> {
+  let lastErr: any;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const candidateNumber = attempt === 1
+      ? await generateInvoiceNumber()
+      : `${await generateInvoiceNumber()}-${attempt}`;
+    try {
+      const rows = await db.insert(invoices).values({
+        ...values,
+        invoiceNumber: candidateNumber,
+      }).returning();
+      return rows[0];
+    } catch (err: any) {
+      lastErr = err;
+      const { isUnique, constraint } = isPgUniqueViolation(err);
+      if (isUnique) {
+        console.warn(`[insertInvoiceSafely] Attempt ${attempt} hit unique violation (${constraint || 'unknown'}). Syncing sequence & retrying...`);
+        await syncSerialSequence('invoices');
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 // Auto-verify database schema state: executes complete DDL table-by-table for 100% resilience on Render
@@ -6760,7 +6890,6 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
         const total = Math.max(0, packagePrice - disc);
         const dp = Number(dpAmount || 0);
         const remaining = Math.max(0, total - dp);
-        const bookingNumber = await generateBookingNumber();
         const initialStatus = dp > 0 ? 'DP_PAID' : 'BOOKED';
 
         const chosenAnesthesia = plannedAnesthesiaType || 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)';
@@ -6771,8 +6900,7 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
           if (empRecord.length > 0) resolvedClosingStaffName = empRecord[0].name;
         }
 
-        const insertedBooking = await db.insert(bookings).values({
-          bookingNumber,
+        autoBooking = await insertBookingSafely({
           patientId: createdPatient.id,
           guardianId: targetGuardianId,
           patientCategoryId: catId,
@@ -6793,11 +6921,11 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
           notes: notes || `Rencana tindakan dari pendaftaran pasien ${createdPatient.fullName}`,
           status: initialStatus,
           branchCode: targetBranch,
-        }).returning();
-
-        autoBooking = insertedBooking[0];
+        });
+        const bookingNumber = autoBooking.bookingNumber;
 
         // Status history
+        await syncSerialSequence('booking_status_history');
         await db.insert(bookingStatusHistory).values({
           bookingId: autoBooking.id,
           status: initialStatus,
@@ -6806,10 +6934,8 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
         });
 
         // Auto Invoice
-        const invoiceNumber = await generateInvoiceNumber();
         const invoiceStatus = dp >= total ? 'PAID' : dp > 0 ? 'PARTIAL' : 'UNPAID';
-        const createdInvoice = await db.insert(invoices).values({
-          invoiceNumber,
+        const createdInvoice = await insertInvoiceSafely({
           bookingId: autoBooking.id,
           patientId: createdPatient.id,
           doctorId: docId,
@@ -6822,15 +6948,17 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
           status: invoiceStatus,
           notes: `Invoice otomatis dari booking pendaftaran ${createdPatient.fullName}`,
           branchCode: targetBranch,
-        }).returning();
+        });
+        const invoiceNumber = createdInvoice.invoiceNumber;
 
         // If DP paid, record payment transaction (DITAHAN / DEFERRED sampai tindakan sunat selesai)
         if (dp > 0) {
           const payNum = `PAY-${invoiceNumber.replace('INV-', '')}`;
           const nowTime = new Date().toTimeString().split(' ')[0];
+          await syncSerialSequence('payments');
           await db.insert(payments).values({
             paymentNumber: payNum,
-            invoiceId: createdInvoice[0].id,
+            invoiceId: createdInvoice.id,
             paymentDate: cleanBookingDate,
             paymentTime: nowTime,
             amount: dp,
@@ -6853,12 +6981,13 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
           `Auto-booking saat pendaftaran: ${createdPatient.fullName} (${cleanBookingDate} ${cleanBookingTime}, Metode: ${methodStr}, Bius: ${chosenAnesthesia})`
         );
       } catch (bkErr: any) {
-        console.error('Failed to auto-create booking for patient:', bkErr);
-        await recordAudit('AUTO_BOOKING_ERROR', 'PATIENT', rmNumber, req.user?.email || 'Staff', `Gagal auto-booking: ${bkErr?.message || String(bkErr)}`);
+        const readableErr = formatDbError(bkErr);
+        console.error('Failed to auto-create booking for patient:', readableErr);
+        await recordAudit('AUTO_BOOKING_ERROR', 'PATIENT', rmNumber, req.user?.email || 'Staff', `Gagal auto-booking: ${readableErr}`);
         return res.json({
           ...createdPatient,
           autoBooking: null,
-          bookingWarning: 'Pasien tersimpan, tetapi gagal membuat jadwal booking otomatis: ' + (bkErr?.message || String(bkErr)),
+          bookingWarning: 'Pasien tersimpan, tetapi gagal membuat jadwal booking otomatis: ' + readableErr,
         });
       }
     }
@@ -6866,8 +6995,9 @@ app.post('/api/patients', requireAuth, async (req: AuthRequest, res) => {
     await recordAudit('CREATE', 'PATIENT', rmNumber, req.user?.email || 'Staff', `Pasien baru: ${fullName}`);
     res.json({ ...createdPatient, autoBooking });
   } catch (err: any) {
-    console.error('Error registering patient:', err);
-    res.status(500).json({ error: 'Gagal mendaftarkan pasien baru: ' + (err?.message || String(err)) });
+    const readableErr = formatDbError(err);
+    console.error('Error registering patient:', readableErr);
+    res.status(500).json({ error: 'Gagal mendaftarkan pasien baru: ' + readableErr });
   }
 });
 
@@ -7331,14 +7461,12 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
       const total = Math.max(0, packagePriceVal - disc);
       const dp = Number(dpAmount || 0);
       const remaining = Math.max(0, total - dp);
-      const bookingNumber = await generateBookingNumber();
       const initialStatus = dp > 0 ? 'DP_PAID' : 'BOOKED';
 
       const branchFilter = getBranchFilter(req);
       const targetBranch = current.branchCode || (branchFilter !== 'ALL' ? branchFilter : 'PUSAT');
 
-      const insertedBooking = await db.insert(bookings).values({
-        bookingNumber,
+      const newBk = await insertBookingSafely({
         patientId,
         guardianId: targetGuardianId,
         patientCategoryId: catId,
@@ -7359,9 +7487,9 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         notes: notes || `Booking dari edit pasien ${current.fullName}`,
         status: initialStatus,
         branchCode: targetBranch,
-      }).returning();
+      });
+      const bookingNumber = newBk.bookingNumber;
 
-      const newBk = insertedBooking[0];
       syncedBooking = {
         id: newBk.id,
         bookingNumber: newBk.bookingNumber,
@@ -7371,6 +7499,7 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         branchCode: newBk.branchCode,
       };
 
+      await syncSerialSequence('booking_status_history');
       await db.insert(bookingStatusHistory).values({
         bookingId: newBk.id,
         status: initialStatus,
@@ -7378,11 +7507,9 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         notes: `Booking otomatis dibuat dari Edit Data Pasien (${cleanBookingDate} ${cleanBookingTime} WIB)`,
       });
 
-      const invoiceNumber = await generateInvoiceNumber();
       const invoiceStatus = dp >= total ? 'PAID' : dp > 0 ? 'PARTIAL' : 'UNPAID';
 
-      const newInv = await db.insert(invoices).values({
-        invoiceNumber,
+      const newInv = await insertInvoiceSafely({
         bookingId: newBk.id,
         patientId,
         doctorId: docId,
@@ -7395,13 +7522,15 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         status: invoiceStatus,
         notes: `Invoice dari edit booking pasien ${current.fullName}`,
         branchCode: targetBranch,
-      }).returning();
+      });
+      const invoiceNumber = newInv.invoiceNumber;
 
       if (dp > 0) {
         const payNum = `PAY-${invoiceNumber.replace('INV-', '')}`;
+        await syncSerialSequence('payments');
         await db.insert(payments).values({
           paymentNumber: payNum,
-          invoiceId: newInv[0].id,
+          invoiceId: newInv.id,
           paymentDate: cleanBookingDate,
           paymentTime: new Date().toTimeString().split(' ')[0],
           amount: dp,
@@ -7428,8 +7557,9 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         : 'Data pasien berhasil diperbarui',
     });
   } catch (err: any) {
-    console.error('Update patient error:', err);
-    res.status(500).json({ error: 'Gagal memperbarui data pasien: ' + (err.message || String(err)) });
+    const readableErr = formatDbError(err);
+    console.error('Update patient error:', readableErr);
+    res.status(500).json({ error: 'Gagal memperbarui data pasien: ' + readableErr });
   }
 });
 

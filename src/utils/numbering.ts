@@ -13,11 +13,13 @@ const pad = (num: number, size: number): string => {
 };
 
 const getTodayDateStr = (): string => {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = pad(d.getMonth() + 1, 2);
-  const day = pad(d.getDate(), 2);
-  return `${year}${month}${day}`;
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return formatter.format(new Date()).replace(/-/g, '');
 };
 
 /**
@@ -33,9 +35,13 @@ async function getNextSequentialNumber(
   let maxNum = 0;
   for (const item of records) {
     if (item.val && item.val.startsWith(prefix)) {
-      const numPart = parseInt(item.val.replace(prefix, ''), 10);
-      if (!isNaN(numPart) && numPart > maxNum) {
-        maxNum = numPart;
+      const suffix = item.val.slice(prefix.length).trim();
+      const numMatch = suffix.match(/^(\d+)/);
+      if (numMatch) {
+        const numPart = parseInt(numMatch[1], 10);
+        if (!isNaN(numPart) && numPart > maxNum) {
+          maxNum = numPart;
+        }
       }
     }
   }
@@ -63,8 +69,7 @@ export async function generateBookingNumber(): Promise<string> {
     (p) => db.select({ val: bookings.bookingNumber })
       .from(bookings)
       .where(like(bookings.bookingNumber, `${p}%`))
-      .orderBy(desc(bookings.bookingNumber))
-      .limit(20),
+      .orderBy(desc(bookings.bookingNumber)),
     prefix,
     4
   );
@@ -77,8 +82,7 @@ export async function generateInvoiceNumber(): Promise<string> {
     (p) => db.select({ val: invoices.invoiceNumber })
       .from(invoices)
       .where(like(invoices.invoiceNumber, `${p}%`))
-      .orderBy(desc(invoices.invoiceNumber))
-      .limit(20),
+      .orderBy(desc(invoices.invoiceNumber)),
     prefix,
     4
   );
