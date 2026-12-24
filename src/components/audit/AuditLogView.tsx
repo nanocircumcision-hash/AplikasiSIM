@@ -153,6 +153,7 @@ export const AuditLogView: React.FC = () => {
                         hour: '2-digit',
                         minute: '2-digit',
                         second: '2-digit',
+                        hour12: false,
                       })}
                     </td>
                     <td className="py-3 px-4">

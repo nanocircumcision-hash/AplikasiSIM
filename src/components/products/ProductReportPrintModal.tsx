@@ -151,6 +151,7 @@ export const ProductReportPrintModal: React.FC<ProductReportPrintModalProps> = (
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    hour12: false,
   });
   const userName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin Logistik';
 

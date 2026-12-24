@@ -7,6 +7,7 @@ import { CircumcisionBooking, CircumcisionPatient } from '../../types';
 import { NanoMasterLogo, PrintDocumentIcon } from '../common/PrintIcons';
 import { useClinic } from '../../context/ClinicContext';
 import { printElementById, openElementInNewTab } from '../../utils/universalPrintHelper';
+import { getLocalTodayDate } from '../../utils/dateTimeHelper';
 
 interface InformedConsentModalProps {
   booking: CircumcisionBooking;
@@ -88,7 +89,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
 
     // Page 1 & 2
     city: initialCity,
-    date: booking.bookingDate || new Date().toISOString().split('T')[0],
+    date: booking.bookingDate || getLocalTodayDate(),
     guardianName: patient?.guardianName || patient?.fatherName || booking.guardianName || '',
     patientName: patient?.fullName || booking.patientName || '',
     patientAge: String(patient?.ageYears || booking.patientAge || ''),
@@ -143,7 +144,7 @@ export const InformedConsentModal: React.FC<InformedConsentModalProps> = ({
         kopAddress: curBranch?.address || prev.kopAddress || settings?.address || 'Ruko Khayangan Nomor RB-16 Bangkalan',
         kopPhone: curBranch?.phone || prev.kopPhone || settings?.phone || '085236069788',
         city: curCity,
-        date: booking.bookingDate || new Date().toISOString().split('T')[0],
+        date: booking.bookingDate || getLocalTodayDate(),
         guardianName: patient?.guardianName || patient?.fatherName || booking.guardianName || '',
         patientName: patient?.fullName || booking.patientName || '',
         patientAge: String(patient?.ageYears || booking.patientAge || ''),

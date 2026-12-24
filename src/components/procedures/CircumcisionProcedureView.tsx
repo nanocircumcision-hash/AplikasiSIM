@@ -10,6 +10,7 @@ import { CircumcisionProcedure, ProcedureChecklist } from '../../types';
 import { TransactionItemManager } from '../products/TransactionItemManager';
 import { hasMenuPermission } from '../../utils/permissionUtils';
 import { CertificatePrintModal } from '../bookings/CertificatePrintModal';
+import { getLocalTodayDate, formatTime24h, getDayDiff } from '../../utils/dateTimeHelper';
 
 interface CircumcisionProcedureViewProps {
   onNavigateToCashier?: (invoiceId?: number, autoOpenPayment?: boolean) => void;
@@ -43,10 +44,11 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
   onNavigateToCashier,
 }) => {
   const { 
-    procedures, completeProcedure, updateProcedure, currentUser, employees, 
+    procedures, bookings, checkInBooking, completeProcedure, updateProcedure, currentUser, employees, 
     circumcisionMethods, doctorMethodFees, showToast, settings, patients, doctors, categories, 
     packages, refreshAllData, updatePatient 
   } = useClinic();
+  const [checkingInBookingId, setCheckingInBookingId] = useState<number | null>(null);
 
   const canAccessCashier = hasMenuPermission(currentUser, 'cashier');
 
@@ -178,23 +180,105 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
     }
   };
 
-  // Dynamic Date & Status Filters
-  const todayStr = new Date().toISOString().split('T')[0];
+  // Dynamic Date & Status Filters (local clinic date, never UTC)
+  const todayStr = getLocalTodayDate();
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
-  const [hideCompleted, setHideCompleted] = useState<boolean>(true); // Default true: sembunyikan yang sudah selesai
+  const [hideCompleted, setHideCompleted] = useState<boolean>(true); // Default true: sembunyikan yang sudah selesai / batal
   const [selectedDoctorFilter, setSelectedDoctorFilter] = useState<string>('ALL');
 
-  // Filtered procedures list based on user date & status criteria
-  const filteredProcedures = procedures.filter((proc) => {
-    // Filter by procedure date (if empty, matches all)
-    const matchesDate = !selectedDate || proc.procedureDate === selectedDate;
-    // Filter out completed procedures if hideCompleted is true
-    const matchesStatus = hideCompleted ? proc.status !== 'COMPLETED' : true;
-    // Filter by doctor
-    const matchesDoctor = selectedDoctorFilter === 'ALL' || String(proc.doctorId) === selectedDoctorFilter;
+  const isProcedureOverdue = (proc: CircumcisionProcedure) => {
+    const refDate = proc.procedureDate || (proc as any).bookingDate || '';
+    return (
+      Boolean(refDate) &&
+      refDate < todayStr &&
+      proc.status !== 'COMPLETED' &&
+      proc.status !== 'CANCELLED'
+    );
+  };
 
-    return matchesDate && matchesStatus && matchesDoctor;
-  });
+  // Filtered procedures list — when viewing "Hari Ini", ALWAYS include uncompleted overdue procedures
+  const filteredProcedures = React.useMemo(() => {
+    const list = procedures.filter((proc) => {
+      const procDate = proc.procedureDate || (proc as any).bookingDate || '';
+      const isOverdue = isProcedureOverdue(proc);
+
+      const matchesDate = !selectedDate
+        ? true
+        : selectedDate === todayStr
+        ? procDate === selectedDate || isOverdue
+        : procDate === selectedDate;
+
+      const matchesStatus = hideCompleted
+        ? proc.status !== 'COMPLETED' && proc.status !== 'CANCELLED'
+        : true;
+
+      const matchesDoctor =
+        selectedDoctorFilter === 'ALL' || String(proc.doctorId) === selectedDoctorFilter;
+
+      return matchesDate && matchesStatus && matchesDoctor;
+    });
+
+    return [...list].sort((a, b) => {
+      // 1. IN_PROGRESS first
+      const rank = (p: CircumcisionProcedure) => {
+        if (p.status === 'IN_PROGRESS') return 0;
+        if (isProcedureOverdue(p)) return 1;
+        if (p.status === 'WAITING') return 2;
+        if (p.status === 'COMPLETED') return 3;
+        return 4;
+      };
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+
+      const da = a.procedureDate || (a as any).bookingDate || '';
+      const db = b.procedureDate || (b as any).bookingDate || '';
+      if (da !== db) {
+        return ra === 1 ? da.localeCompare(db) : db.localeCompare(da);
+      }
+      const ta = formatTime24h(a.procedureTime || (a as any).bookingTime);
+      const tb = formatTime24h(b.procedureTime || (b as any).bookingTime);
+      return ta.localeCompare(tb);
+    });
+  }, [procedures, selectedDate, todayStr, hideCompleted, selectedDoctorFilter]);
+
+  // Active bookings scheduled today or overdue that don't have a procedure row yet (not checked in)
+  const pendingCheckInBookings = React.useMemo(() => {
+    const procBookingIds = new Set(procedures.map((p) => p.bookingId));
+    return bookings
+      .filter((bk) => {
+        if (bk.status === 'COMPLETED' || bk.status === 'CANCELLED' || bk.status === 'NO_SHOW') {
+          return false;
+        }
+        if (procBookingIds.has(bk.id)) return false;
+        if (selectedDoctorFilter !== 'ALL' && String(bk.doctorId) !== selectedDoctorFilter) {
+          return false;
+        }
+        const bkDate = bk.bookingDate || '';
+        if (!selectedDate) return true;
+        if (selectedDate === todayStr) return Boolean(bkDate) && bkDate <= todayStr;
+        return bkDate === selectedDate;
+      })
+      .sort((a, b) => {
+        const dCmp = (a.bookingDate || '').localeCompare(b.bookingDate || '');
+        if (dCmp !== 0) return dCmp;
+        return formatTime24h(a.bookingTime).localeCompare(formatTime24h(b.bookingTime));
+      });
+  }, [bookings, procedures, selectedDate, todayStr, selectedDoctorFilter]);
+
+  const handleQuickCheckIn = async (bookingId: number) => {
+    setCheckingInBookingId(bookingId);
+    try {
+      const res = await checkInBooking(bookingId);
+      if (res.success) {
+        await refreshAllData();
+      }
+    } finally {
+      setCheckingInBookingId(null);
+    }
+  };
+
+  const overdueProcCount = filteredProcedures.filter(isProcedureOverdue).length;
 
   // Active form state for selected procedure
   const [formData, setFormData] = useState({
@@ -573,14 +657,68 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column: Daftar Pasien Menunggu / Sedang Tindakan */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h2 className="text-sm font-black text-slate-900 uppercase tracking-tight">
-              {selectedDate ? (selectedDate === todayStr ? 'Antrean Tindakan Hari Ini' : `Tindakan: ${selectedDate}`) : 'Semua Antrean Tindakan'}
-            </h2>
-            <span className="text-xs font-black text-sky-800 bg-sky-100 px-2 py-0.5 rounded border border-sky-200">
-              {filteredProcedures.length} {hideCompleted ? 'Terjadwal' : 'Total'}
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-2">
+            <div>
+              <h2 className="text-sm font-black text-slate-900 uppercase tracking-tight">
+                {selectedDate ? (selectedDate === todayStr ? 'Antrean Tindakan Hari Ini' : `Tindakan: ${selectedDate}`) : 'Semua Antrean Tindakan'}
+              </h2>
+              {overdueProcCount > 0 && (
+                <p className="text-[11px] font-bold text-rose-600 mt-0.5 flex items-center gap-1">
+                  <AlertCircle className="w-3 h-3" />
+                  <span>Termasuk {overdueProcCount} pasien lewat batas jadwal</span>
+                </p>
+              )}
+            </div>
+            <span className="text-xs font-black text-sky-800 bg-sky-100 px-2 py-0.5 rounded border border-sky-200 shrink-0">
+              {filteredProcedures.length + pendingCheckInBookings.length} {hideCompleted ? 'Aktif' : 'Total'}
             </span>
           </div>
+
+          {pendingCheckInBookings.length > 0 && (
+            <div className="p-3 bg-rose-50/80 border border-rose-200 rounded-xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-black text-rose-900 uppercase">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                  <span>Booking Belum Check-In ({pendingCheckInBookings.length})</span>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {pendingCheckInBookings.map((bk) => {
+                  const diff = getDayDiff(bk.bookingDate, todayStr);
+                  const isOverdueBk = diff < 0;
+                  return (
+                    <div
+                      key={`pending-bk-${bk.id}`}
+                      className="bg-white rounded-lg border border-rose-200/80 p-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono text-[10px] font-bold text-sky-700">{bk.rmNumber}</span>
+                          {isOverdueBk && (
+                            <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-300">
+                              Lewat {Math.abs(diff)} Hr
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-extrabold text-slate-900 truncate">{bk.patientName}</div>
+                        <div className="text-[10px] font-mono text-slate-500">
+                          {bk.bookingDate} • {formatTime24h(bk.bookingTime, true)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={checkingInBookingId === bk.id}
+                        onClick={() => handleQuickCheckIn(bk.id)}
+                        className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-[10px] font-black uppercase whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {checkingInBookingId === bk.id ? 'Proses...' : 'Check-In'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {filteredProcedures.length === 0 ? (
             <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 space-y-2.5">
@@ -610,21 +748,36 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
             <div className="space-y-3">
               {filteredProcedures.map((proc, idx) => {
                 const isSelected = selectedProc?.id === proc.id;
+                const procOverdue = isProcedureOverdue(proc);
+                const procDate = proc.procedureDate || (proc as any).bookingDate || '';
+                const overdueDays = procOverdue ? Math.abs(getDayDiff(procDate, todayStr)) : 0;
                 return (
                   <div
                     key={`proc-card-${proc.id}-${idx}`}
                     onClick={() => handleSelectProcedure(proc)}
                     className={`p-4 rounded-xl border transition-all cursor-pointer ${
                       isSelected
-                        ? 'bg-sky-50/60 border-sky-500 shadow-xs ring-1 ring-sky-500/20'
+                        ? procOverdue
+                          ? 'bg-rose-50/70 border-rose-500 shadow-xs ring-1 ring-rose-500/20'
+                          : 'bg-sky-50/60 border-sky-500 shadow-xs ring-1 ring-sky-500/20'
+                        : procOverdue
+                        ? 'bg-rose-50/35 border-rose-200 hover:border-rose-400 hover:shadow-xs'
                         : 'bg-white border-slate-200 hover:border-slate-300 hover:shadow-xs'
                     }`}
                   >
-                    <div className="flex items-start justify-between">
+                    <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="font-mono text-[10px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
-                          {proc.rmNumber}
-                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono text-[10px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
+                            {proc.rmNumber}
+                          </span>
+                          {procOverdue && (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase text-rose-800 bg-rose-100 px-1.5 py-0.5 rounded border border-rose-300">
+                              <AlertCircle className="w-2.5 h-2.5" />
+                              <span>Lewat Jadwal ({overdueDays} Hr)</span>
+                            </span>
+                          )}
+                        </div>
                         <h4 className="text-sm font-extrabold text-slate-900 mt-1.5">
                           {proc.patientName}
                         </h4>
@@ -641,8 +794,9 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
                           </span>
                         </div>
                       </div>
-                      <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider ${
+                      <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider shrink-0 ${
                         proc.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' :
+                        proc.status === 'CANCELLED' ? 'bg-rose-100 text-rose-800 border border-rose-200' :
                         proc.status === 'IN_PROGRESS' ? 'bg-amber-100 text-amber-800 border border-amber-200 animate-pulse' :
                         'bg-slate-100 text-slate-700'
                       }`}>
@@ -652,7 +806,10 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
 
                     <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px] font-medium text-slate-400">
                       <span>Operator: <strong className="text-slate-700">{(proc.doctorName || '-').split(',')[0]}</strong></span>
-                      <span className="font-bold text-slate-700">{proc.procedureTime || '-'}</span>
+                      <span className={`font-mono font-bold ${procOverdue ? 'text-rose-700' : 'text-slate-700'}`}>
+                        {procOverdue ? `${procDate} · ` : ''}
+                        {formatTime24h(proc.procedureTime || (proc as any).bookingTime, true)}
+                      </span>
                     </div>
                   </div>
                 );
@@ -699,7 +856,15 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
                   <div className="sm:text-right">
                     <div className="text-xs text-slate-400 font-bold uppercase tracking-wider">Dokter Pelaksana</div>
                     <div className="text-sm font-extrabold text-slate-800">{selectedProc.doctorName}</div>
-                    <div className="text-xs text-slate-500 font-mono mt-0.5">{selectedProc.procedureDate} • {selectedProc.procedureTime}</div>
+                    <div className="text-xs text-slate-500 font-mono mt-0.5">
+                      {selectedProc.procedureDate} • {formatTime24h(selectedProc.procedureTime, true)}
+                    </div>
+                    {isProcedureOverdue(selectedProc) && (
+                      <div className="inline-flex items-center gap-1 mt-1 text-[10px] font-black uppercase text-rose-800 bg-rose-100 border border-rose-300 px-2 py-0.5 rounded">
+                        <AlertCircle className="w-3 h-3" />
+                        <span>Lewat Batas Jadwal ({Math.abs(getDayDiff(selectedProc.procedureDate, todayStr))} Hr)</span>
+                      </div>
+                    )}
                   </div>
 
                   {selectedProc.status !== 'COMPLETED' && (

@@ -11,6 +11,8 @@ import { calculateAge, getPatientAgeDisplay } from '../../utils/ageHelper';
 import { parsePatientRegistrationText } from '../../utils/patientTextParser';
 import { DpReceiptPrintModal, DpReceiptData } from '../cashier/DpReceiptPrintModal';
 import { CertificatePrintModal, CertificatePrintData } from '../bookings/CertificatePrintModal';
+import { TimePicker24h } from '../common/TimePicker24h';
+import { getLocalTodayDate } from '../../utils/dateTimeHelper';
 
 const EXAMPLE_WA_TEXT = `*Silakan diisi form pendaftaran di bawah ini Ayah Bunda :SUNAT NANO*
 
@@ -267,7 +269,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
       patientName: formData.fullName.trim(),
       guardianName: resolvedGuardianName,
       rmNumber: 'Menunggu Penerbitan RM',
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalTodayDate(),
       packageName: resolvedMethod,
       methodName: resolvedMethod,
       packageCategory: formData.plannedPackageCategory || 'REG',
@@ -1916,11 +1918,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                             </span>
                           )}
                         </div>
-                        <input
-                          type="time"
+                        <TimePicker24h
                           value={formData.plannedProcedureTime}
-                          onChange={(e) => setFormData({ ...formData, plannedProcedureTime: e.target.value })}
-                          className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500"
+                          onChange={(val) => setFormData({ ...formData, plannedProcedureTime: val })}
+                          label="Request Jam Tindakan"
                         />
                       </div>
                     </div>
@@ -2897,12 +2898,11 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                         <Clock className="w-3.5 h-3.5 text-indigo-600" />
                         Jam Tindakan Khitan:
                       </label>
-                      <input
-                        type="time"
+                      <TimePicker24h
                         disabled={isEditServiceAndPaymentLocked}
                         value={editFormData.plannedProcedureTime}
-                        onChange={(e) => setEditFormData({ ...editFormData, plannedProcedureTime: e.target.value })}
-                        className="w-full py-2 px-3 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+                        onChange={(val) => setEditFormData({ ...editFormData, plannedProcedureTime: val })}
+                        label="Jam Tindakan Khitan"
                       />
                     </div>
 
@@ -3420,11 +3420,10 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
                   <label className="block font-bold text-slate-700 mb-1">
                     Jam Tindakan Baru
                   </label>
-                  <input
-                    type="time"
+                  <TimePicker24h
                     value={rescheduleForm.bookingTime}
-                    onChange={(e) => setRescheduleForm({ ...rescheduleForm, bookingTime: e.target.value })}
-                    className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:ring-2 focus:ring-sky-500 focus:outline-none"
+                    onChange={(val) => setRescheduleForm({ ...rescheduleForm, bookingTime: val })}
+                    label="Jam Tindakan Baru"
                   />
                 </div>
               </div>

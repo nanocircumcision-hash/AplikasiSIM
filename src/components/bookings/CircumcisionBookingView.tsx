@@ -11,6 +11,8 @@ import { getPatientAgeDisplay } from '../../utils/ageHelper';
 import { InformedConsentModal } from './InformedConsentModal';
 import { PrintDocumentIcon } from '../common/PrintIcons';
 import { CertificatePrintModal, CertificatePrintData } from './CertificatePrintModal';
+import { TimePicker24h } from '../common/TimePicker24h';
+import { getLocalTodayDate, formatTime24h } from '../../utils/dateTimeHelper';
 
 export const CircumcisionBookingView: React.FC = () => {
   const { 
@@ -34,11 +36,8 @@ export const CircumcisionBookingView: React.FC = () => {
   // Completion filter: 'ACTIVE' (sembunyikan pasien yang sudah selesai), 'ALL' (semua), 'COMPLETED' (hanya yang sudah selesai)
   const [completionFilter, setCompletionFilter] = useState<'ACTIVE' | 'ALL' | 'COMPLETED'>('ACTIVE');
   const nowObj = new Date();
-  const todayStr = nowObj.toISOString().split('T')[0];
-  
-  const tomorrowObj = new Date();
-  tomorrowObj.setDate(tomorrowObj.getDate() + 1);
-  const tomorrowStr = tomorrowObj.toISOString().split('T')[0];
+  const todayStr = getLocalTodayDate(0);
+  const tomorrowStr = getLocalTodayDate(1);
 
   const [dateFilterMode, setDateFilterMode] = useState<'DAY' | 'MONTH' | 'ALL'>('DAY');
   const [selectedDate, setSelectedDate] = useState<string>(todayStr); // Default hari ini jika tidak input tanggal
@@ -95,10 +94,19 @@ export const CircumcisionBookingView: React.FC = () => {
     setDateFilterMode('MONTH');
   };
 
-  const matchesDateFilter = (dateStr?: string | null) => {
+  const isOverdueActiveBooking = (bk: CircumcisionBooking) => {
+    if (!bk.bookingDate || bk.bookingDate >= todayStr) return false;
+    if (bk.status === 'CANCELLED' || bk.status === 'NO_SHOW') return false;
+    return !isBookingFinished(bk);
+  };
+
+  const matchesDateFilter = (dateStr?: string | null, bk?: CircumcisionBooking) => {
     if (dateFilterMode === 'ALL') return true;
     if (dateFilterMode === 'MONTH') return (dateStr || '').startsWith(selectedMonthPrefix);
-    return !selectedDate || dateStr === selectedDate;
+    if (!selectedDate) return true;
+    if (dateStr === selectedDate) return true;
+    if (selectedDate === todayStr && bk && isOverdueActiveBooking(bk)) return true;
+    return false;
   };
 
   // Informed Consent Modal State
@@ -348,7 +356,7 @@ export const CircumcisionBookingView: React.FC = () => {
     let active = 0;
     let completed = 0;
     bookings.forEach((b) => {
-      if (matchesDateFilter(b.bookingDate)) {
+      if (matchesDateFilter(b.bookingDate, b)) {
         if (isBookingFinished(b)) {
           completed++;
         } else {
@@ -361,7 +369,7 @@ export const CircumcisionBookingView: React.FC = () => {
       completedCount: completed,
       totalCount: active + completed,
     };
-  }, [bookings, dateFilterMode, selectedDate, selectedMonthPrefix, procedures, invoices]);
+  }, [bookings, dateFilterMode, selectedDate, selectedMonthPrefix, todayStr, procedures, invoices]);
 
   const filteredBookings = useMemo(() => {
     return bookings.filter((b) => {
@@ -378,11 +386,11 @@ export const CircumcisionBookingView: React.FC = () => {
 
       const matchesStatus = selectedStatusFilter === 'ALL' || b.status === selectedStatusFilter;
       const matchesDoctor = selectedDoctorFilter === 'ALL' || String(b.doctorId) === selectedDoctorFilter;
-      const matchesDate = matchesDateFilter(b.bookingDate);
+      const matchesDate = matchesDateFilter(b.bookingDate, b);
 
       return matchesSearch && matchesStatus && matchesDoctor && matchesDate;
     });
-  }, [bookings, searchTerm, selectedStatusFilter, selectedDoctorFilter, dateFilterMode, selectedDate, selectedMonthPrefix, completionFilter, procedures, invoices]);
+  }, [bookings, searchTerm, selectedStatusFilter, selectedDoctorFilter, dateFilterMode, selectedDate, selectedMonthPrefix, todayStr, completionFilter, procedures, invoices]);
 
   // Group filtered bookings by bookingDate for Simple Timeline view
   const groupedBookings = useMemo(() => {
@@ -971,7 +979,7 @@ export const CircumcisionBookingView: React.FC = () => {
                                   isFinished ? 'bg-emerald-100 text-emerald-900 border-emerald-200' : 'bg-slate-100 border-slate-200 text-slate-800'
                                 }`}>
                                   <Clock className={`w-3.5 h-3.5 ${isFinished ? 'text-emerald-700' : 'text-slate-600'}`} />
-                                  <span>{bk.bookingTime} WIB</span>
+                                  <span>{formatTime24h(bk.bookingTime, true)}</span>
                                 </div>
                                 <span className="font-mono text-xs font-bold text-slate-700 bg-slate-50 px-2.5 py-1 rounded-full border border-slate-200">
                                   {bk.bookingNumber}
@@ -980,6 +988,12 @@ export const CircumcisionBookingView: React.FC = () => {
                                   <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.dot}`} />
                                   {statusInfo.label}
                                 </span>
+                                {isOverdueActiveBooking(bk) && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300">
+                                    <AlertTriangle className="w-3 h-3" />
+                                    Lewat Jadwal
+                                  </span>
+                                )}
                               </div>
 
                               <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
@@ -1187,8 +1201,14 @@ export const CircumcisionBookingView: React.FC = () => {
                           <div className="font-mono font-black text-sky-800 text-xs">{bk.bookingNumber}</div>
                           <div className="flex items-center gap-1 font-bold text-slate-900 text-xs mt-1">
                             <Clock className="w-3.5 h-3.5 text-slate-400" />
-                            {bk.bookingDate} • {bk.bookingTime}
+                            {bk.bookingDate} • {formatTime24h(bk.bookingTime, true)}
                           </div>
+                          {isOverdueActiveBooking(bk) && (
+                            <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-rose-100 text-rose-800 border border-rose-300">
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              Lewat Jadwal
+                            </span>
+                          )}
                           <div className="text-[11px] text-slate-400 font-medium mt-0.5">
                             Sumber: {bk.patientSource || 'WhatsApp / Chat'}
                           </div>
@@ -1492,14 +1512,13 @@ export const CircumcisionBookingView: React.FC = () => {
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
-                    Jam Tindakan:
+                    Jam Tindakan (24 Jam):
                   </label>
-                  <input
-                    type="time"
+                  <TimePicker24h
                     required
                     value={bookingTime}
-                    onChange={(e) => setBookingTime(e.target.value)}
-                    className="w-full py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900"
+                    onChange={(val) => setBookingTime(val)}
+                    label="Pilih Jam Tindakan"
                   />
                 </div>
               </div>
@@ -1798,14 +1817,13 @@ export const CircumcisionBookingView: React.FC = () => {
                 <div>
                   <label className="block text-[11px] font-black text-slate-700 uppercase mb-1 flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5 text-slate-500" />
-                    Jam Tindakan:
+                    Jam Tindakan (24 Jam):
                   </label>
-                  <input
-                    type="time"
+                  <TimePicker24h
                     required
                     value={editFormData.bookingTime}
-                    onChange={(e) => setEditFormData({ ...editFormData, bookingTime: e.target.value })}
-                    className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-900"
+                    onChange={(val) => setEditFormData({ ...editFormData, bookingTime: val })}
+                    label="Edit Jam Tindakan"
                   />
                 </div>
               </div>

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { CircumcisionBooking } from '../../types';
 import { CertificatePrintModal, CertificatePrintData } from '../bookings/CertificatePrintModal';
+import { getLocalTodayDate, formatTime24h } from '../../utils/dateTimeHelper';
 
 interface Props {
   onNavigate: (view: string) => void;
@@ -27,8 +28,8 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
     activeBranchCode
   } = useClinic();
 
-  // Selected date for patient schedules (default: today)
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  // Selected date for patient schedules (default: today local WIB)
+  const todayStr = useMemo(() => getLocalTodayDate(), []);
   const currentMonthStr = useMemo(() => todayStr.slice(0, 7), [todayStr]);
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
 
@@ -810,7 +811,7 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
                       <td className="py-3 px-3.5 font-mono font-bold text-slate-900 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <Clock className="w-3.5 h-3.5 text-slate-400" />
-                          <span>{bk.bookingTime || '09:00'}</span>
+                          <span>{formatTime24h(bk.bookingTime || '09:00', true)}</span>
                         </div>
                       </td>
 
@@ -942,7 +943,7 @@ export const CircumcisionDashboard: React.FC<Props> = ({ onNavigate }) => {
                   <div>
                     <div className="font-black text-slate-900">{ub.patientName}</div>
                     <div className="text-[10.5px] text-slate-500">
-                      {formatIndonesianDate(ub.bookingDate)} • {ub.bookingTime}
+                      {formatIndonesianDate(ub.bookingDate)} • {formatTime24h(ub.bookingTime, true)}
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-white text-sky-700 border border-slate-200">

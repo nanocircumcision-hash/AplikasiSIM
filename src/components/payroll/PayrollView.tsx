@@ -11,6 +11,7 @@ import { NanoMasterLogo, PrintDocumentIcon } from '../common/PrintIcons';
 import { printElementById, openElementInNewTab } from '../../utils/universalPrintHelper';
 import { downloadElementAsPdf } from '../../utils/pdfHelper';
 import { DoctorPayrollReport } from './DoctorPayrollReport';
+import { TimePicker24h } from '../common/TimePicker24h';
 
 export const PayrollView: React.FC = () => {
   const { 
@@ -1881,11 +1882,10 @@ export const PayrollView: React.FC = () => {
                     <label className="block font-bold text-slate-700 mb-1">
                       Jam Mulai (Opsional)
                     </label>
-                    <input
-                      type="time"
+                    <TimePicker24h
+                      allowEmpty
                       value={overtimeForm.startTime}
-                      onChange={(e) => {
-                        const nextStart = e.target.value;
+                      onChange={(nextStart) => {
                         const computed = calcHoursFromTimeRange(nextStart, overtimeForm.endTime);
                         setOvertimeForm((prev) => ({
                           ...prev,
@@ -1893,18 +1893,17 @@ export const PayrollView: React.FC = () => {
                           hours: computed !== null ? computed : prev.hours,
                         }));
                       }}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      label="Jam Mulai Lembur"
                     />
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">
                       Jam Selesai (Opsional)
                     </label>
-                    <input
-                      type="time"
+                    <TimePicker24h
+                      allowEmpty
                       value={overtimeForm.endTime}
-                      onChange={(e) => {
-                        const nextEnd = e.target.value;
+                      onChange={(nextEnd) => {
                         const computed = calcHoursFromTimeRange(overtimeForm.startTime, nextEnd);
                         setOvertimeForm((prev) => ({
                           ...prev,
@@ -1912,7 +1911,7 @@ export const PayrollView: React.FC = () => {
                           hours: computed !== null ? computed : prev.hours,
                         }));
                       }}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      label="Jam Selesai Lembur"
                     />
                   </div>
                 </div>

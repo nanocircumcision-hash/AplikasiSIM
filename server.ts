@@ -14,7 +14,7 @@ import {
   products, packageIncludedItems, stockMovements, transactionItems,
   employees, employeeFeeRules, employeeFeeTransactions, employeeOvertimes, payrolls
 } from './src/db/schema.ts';
-import { eq, and, or, desc, sql, inArray, notInArray, ilike } from 'drizzle-orm';
+import { eq, and, or, lt, desc, sql, inArray, notInArray, ilike } from 'drizzle-orm';
 import { 
   generateRMNumber, generateBookingNumber, generateInvoiceNumber, 
   generateCertificateNumber, generateFeeNumber, generateExpenseNumber, 
@@ -7983,6 +7983,32 @@ app.put('/api/bookings/:id', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+const getClinicTodayWib = () => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+  } catch {
+    const d = new Date(Date.now() + 7 * 3600000);
+    return d.toISOString().split('T')[0];
+  }
+};
+
+const getClinicNowTimeWib = () => {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const h = parts.find((p) => p.type === 'hour')?.value || '08';
+    const m = parts.find((p) => p.type === 'minute')?.value || '00';
+    return `${h === '24' ? '00' : h}:${m}`;
+  } catch {
+    const d = new Date(Date.now() + 7 * 3600000);
+    return d.toISOString().slice(11, 16);
+  }
+};
+
 // Check-in Pasien & Masuk Antrean Tindakan
 app.post(['/api/bookings/:id/checkin', '/api/bookings/:id/check-in'], requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -7991,14 +8017,49 @@ app.post(['/api/bookings/:id/checkin', '/api/bookings/:id/check-in'], requireAut
     if (bk.length === 0) return res.status(404).json({ error: 'Booking tidak ditemukan' });
 
     const booking = bk[0];
-    const todayStr = new Date().toISOString().split('T')[0];
-    const queueNumber = await generateQueueNumber(todayStr);
-    const arrivedAt = new Date().toTimeString().slice(0, 5);
+    const todayStr = getClinicTodayWib();
+    const arrivedAt = getClinicNowTimeWib();
+    const targetBranch = resolveTargetBranch(req, booking.branchCode);
 
     // Update booking status
     await db.update(bookings)
       .set({ status: 'ARRIVED' })
       .where(eq(bookings.id, bookingId));
+
+    // Reuse existing active queue row if already checked in, otherwise create a new one
+    const existingActiveQueue = await db.select().from(queues)
+      .where(and(eq(queues.bookingId, bookingId), notInArray(queues.status, ['COMPLETED', 'CANCELLED'])))
+      .limit(1);
+
+    let queueRecord: any;
+    let queueNumber: string;
+
+    if (existingActiveQueue.length > 0) {
+      queueNumber = existingActiveQueue[0].queueNumber;
+      const [updatedQ] = await db.update(queues)
+        .set({
+          queueDate: todayStr,
+          doctorId: booking.doctorId,
+          arrivedAt: existingActiveQueue[0].arrivedAt || arrivedAt,
+          branchCode: targetBranch,
+        })
+        .where(eq(queues.id, existingActiveQueue[0].id))
+        .returning();
+      queueRecord = updatedQ;
+    } else {
+      queueNumber = await generateQueueNumber(todayStr);
+      const q = await db.insert(queues).values({
+        queueNumber,
+        queueDate: todayStr,
+        bookingId,
+        patientId: booking.patientId,
+        doctorId: booking.doctorId,
+        status: 'WAITING',
+        arrivedAt,
+        branchCode: targetBranch,
+      }).returning();
+      queueRecord = q[0];
+    }
 
     await db.insert(bookingStatusHistory).values({
       bookingId,
@@ -8007,21 +8068,7 @@ app.post(['/api/bookings/:id/checkin', '/api/bookings/:id/check-in'], requireAut
       notes: `Pasien check-in, nomor antrean ${queueNumber}`,
     });
 
-    const targetBranch = resolveTargetBranch(req, booking.branchCode);
-
-    // Create queue entry
-    const q = await db.insert(queues).values({
-      queueNumber,
-      queueDate: todayStr,
-      bookingId,
-      patientId: booking.patientId,
-      doctorId: booking.doctorId,
-      status: 'WAITING',
-      arrivedAt,
-      branchCode: targetBranch,
-    }).returning();
-
-    // Also prepare circumcision procedure record if not already created
+    // Prepare or re-date existing uncompleted circumcision procedure record so overdue patients appear today
     const existingProc = await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, bookingId));
     if (existingProc.length === 0) {
       const procNumber = `PROC-${todayStr.replace(/-/g, '')}-${queueNumber.replace('K-', '')}`;
@@ -8037,23 +8084,36 @@ app.post(['/api/bookings/:id/checkin', '/api/bookings/:id/check-in'], requireAut
         anesthesiaType: booking.anesthesiaType || 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)',
         branchCode: targetBranch,
       });
+    } else if (existingProc[0].status !== 'COMPLETED' && existingProc[0].status !== 'CANCELLED') {
+      await db.update(circumcisionProcedures)
+        .set({
+          procedureDate: existingProc[0].procedureDate < todayStr ? todayStr : existingProc[0].procedureDate,
+          doctorId: booking.doctorId,
+          methodType: booking.methodType || existingProc[0].methodType,
+          anesthesiaType: booking.anesthesiaType || existingProc[0].anesthesiaType,
+          branchCode: targetBranch,
+        })
+        .where(eq(circumcisionProcedures.id, existingProc[0].id));
     }
 
     // Auto-ensure included items for this booking
     await ensureIncludedItemsForBooking(bookingId);
 
     await recordAudit('CHECKIN', 'QUEUE', queueNumber, req.user?.email || 'Staff', `Pasien antrean ${queueNumber}`);
-    res.json({ success: true, queue: q[0] });
+    res.json({ success: true, queue: queueRecord });
   } catch (err: any) {
     console.error(err);
     res.status(500).json({ error: 'Gagal melakukan check-in antrean' });
   }
 });
 
-// Queues Today
+// Queues Today (includes active uncompleted overdue queues when viewing today)
 app.get('/api/queues', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const today = (req.query.date as string) || new Date().toISOString().split('T')[0];
+    const clinicToday = getClinicTodayWib();
+    const targetDate = (req.query.date as string) || clinicToday;
+    const isTodayQuery = targetDate === clinicToday;
+
     const list = await db.select({
       id: queues.id,
       queueNumber: queues.queueNumber,
@@ -8079,8 +8139,18 @@ app.get('/api/queues', requireAuth, async (req: AuthRequest, res) => {
     .innerJoin(bookings, eq(queues.bookingId, bookings.id))
     .innerJoin(patientCategories, eq(bookings.patientCategoryId, patientCategories.id))
     .innerJoin(circumcisionPackages, eq(bookings.packageId, circumcisionPackages.id))
-    .where(eq(queues.queueDate, today))
-    .orderBy(queues.id);
+    .where(
+      isTodayQuery
+        ? or(
+            eq(queues.queueDate, targetDate),
+            and(
+              lt(queues.queueDate, targetDate),
+              notInArray(queues.status, ['COMPLETED', 'CANCELLED'])
+            )
+          )
+        : eq(queues.queueDate, targetDate)
+    )
+    .orderBy(queues.queueDate, queues.id);
 
     const branchFilter = getBranchFilter(req);
     const filteredList = filterByBranch(list, branchFilter);
@@ -8098,6 +8168,9 @@ app.get('/api/procedures', requireAuth, async (req: AuthRequest, res) => {
       procedureNumber: circumcisionProcedures.procedureNumber,
       bookingId: circumcisionProcedures.bookingId,
       bookingNumber: bookings.bookingNumber,
+      bookingDate: bookings.bookingDate,
+      bookingTime: bookings.bookingTime,
+      bookingStatus: bookings.status,
       patientId: circumcisionProcedures.patientId,
       patientName: patients.fullName,
       rmNumber: patients.rmNumber,
