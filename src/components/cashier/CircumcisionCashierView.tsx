@@ -2,12 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { useClinic } from '../../context/ClinicContext';
 import { 
   Receipt, DollarSign, Search, Filter, CreditCard, 
-  CheckCircle2, AlertCircle, Clock, X, ShieldAlert, ArrowDownRight, Sparkles, ExternalLink, Printer, Lock, Edit3
+  CheckCircle2, AlertCircle, Clock, X, ShieldAlert, ArrowDownRight, Sparkles, ExternalLink, Printer, Lock, Edit3,
+  Calendar, ChevronDown, ChevronRight, Layers, List
 } from 'lucide-react';
 import { Invoice, TransactionItem } from '../../types';
 import { NanoMasterLogo, PrintReceiptIcon, PrintInvoiceIcon } from '../common/PrintIcons';
 import { printElementById, openElementInNewTab } from '../../utils/universalPrintHelper';
 import { hasMenuPermission } from '../../utils/permissionUtils';
+import { getLocalTodayDate, getDayDiff } from '../../utils/dateTimeHelper';
 import { DpReceiptPrintModal, DpReceiptData } from './DpReceiptPrintModal';
 
 interface CircumcisionCashierViewProps {
@@ -25,6 +27,10 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [dateSort, setDateSort] = useState<'TODAY_FIRST' | 'DATE_DESC' | 'DATE_ASC'>('TODAY_FIRST');
+  const [dateFilterMode, setDateFilterMode] = useState<'ALL' | 'TODAY' | 'LAST_7' | 'MONTH' | 'SINGLE'>('ALL');
+  const [customDate, setCustomDate] = useState<string>(() => getLocalTodayDate());
+  const [viewMode, setViewMode] = useState<'GROUPED' | 'FLAT'>('GROUPED');
+  const [expandedDates, setExpandedDates] = useState<Record<string, boolean>>({});
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [invoiceItems, setInvoiceItems] = useState<TransactionItem[]>([]);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -99,9 +105,9 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
     }
   };
 
-  const nowLocal = new Date();
-  const pad2 = (n: number) => String(n).padStart(2, '0');
-  const todayStr = `${nowLocal.getFullYear()}-${pad2(nowLocal.getMonth() + 1)}-${pad2(nowLocal.getDate())}`;
+  const todayStr = getLocalTodayDate();
+  const sevenDaysAgoStr = getLocalTodayDate(-6);
+  const currentMonthPrefix = todayStr.slice(0, 7);
 
   const getInvoiceDateKey = (inv: Invoice): string => {
     const raw = String(inv.invoiceDate || '').trim();
@@ -111,16 +117,66 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
     return '';
   };
 
+  const formatDayGroupLabel = (dateKey: string): string => {
+    if (!dateKey || dateKey === 'TANPA_TANGGAL') return 'Tanpa Tanggal';
+    try {
+      const [y, m, d] = dateKey.split('-').map(Number);
+      if (!y || !m || !d) return dateKey;
+      const dt = new Date(y, m - 1, d);
+      const dayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+      const months = [
+        'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+        'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+      ];
+      return `${dayNames[dt.getDay()]}, ${d} ${months[m - 1]} ${y}`;
+    } catch {
+      return dateKey;
+    }
+  };
+
+  const getRelativeDayBadge = (dateKey: string): { label: string; className: string } | null => {
+    if (!dateKey || dateKey === 'TANPA_TANGGAL') return null;
+    const diff = getDayDiff(dateKey, todayStr);
+    if (diff === 0) return { label: 'Hari Ini', className: 'bg-emerald-100 text-emerald-800 border-emerald-300' };
+    if (diff === -1) return { label: 'Kemarin', className: 'bg-slate-200/80 text-slate-700 border-slate-300' };
+    if (diff === 1) return { label: 'Besok', className: 'bg-sky-100 text-sky-800 border-sky-300' };
+    if (diff > 1) return { label: `${diff} Hari Lagi`, className: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
+    if (diff < -1 && diff >= -7) return { label: `${Math.abs(diff)} Hari Lalu`, className: 'bg-slate-100 text-slate-600 border-slate-200' };
+    return null;
+  };
+
+  const isExcludedFromTotals = (inv: Invoice) => {
+    const st = String(inv.status || '').toUpperCase();
+    return st === 'CANCELLED' || st === 'VOID';
+  };
+
+  const todayInvoiceCount = invoices.filter((inv) => getInvoiceDateKey(inv) === todayStr).length;
+
   const filteredInvoices = invoices
     .filter((inv) => {
+      const q = searchTerm.trim().toLowerCase();
       const matchesSearch =
-        inv.invoiceNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        inv.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        inv.rmNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        inv.bookingNumber.toLowerCase().includes(searchTerm.toLowerCase());
+        !q ||
+        inv.invoiceNumber.toLowerCase().includes(q) ||
+        inv.patientName.toLowerCase().includes(q) ||
+        inv.rmNumber.toLowerCase().includes(q) ||
+        inv.bookingNumber.toLowerCase().includes(q);
 
       const matchesStatus = statusFilter === 'ALL' || inv.status === statusFilter;
-      return matchesSearch && matchesStatus;
+
+      const dateKey = getInvoiceDateKey(inv);
+      let matchesDate = true;
+      if (dateFilterMode === 'TODAY') {
+        matchesDate = dateKey === todayStr;
+      } else if (dateFilterMode === 'LAST_7') {
+        matchesDate = Boolean(dateKey) && dateKey >= sevenDaysAgoStr && dateKey <= todayStr;
+      } else if (dateFilterMode === 'MONTH') {
+        matchesDate = dateKey.startsWith(currentMonthPrefix);
+      } else if (dateFilterMode === 'SINGLE') {
+        matchesDate = Boolean(customDate) ? dateKey === customDate : true;
+      }
+
+      return matchesSearch && matchesStatus && matchesDate;
     })
     .sort((a, b) => {
       const dateA = getInvoiceDateKey(a);
@@ -154,6 +210,120 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
       if (tierA === 2 && dateA !== dateB) return dateA.localeCompare(dateB);
       return b.id - a.id;
     });
+
+  // Aggregate payment totals helper (excludes CANCELLED/VOID)
+  const accumulateTotals = (items: Invoice[]) => {
+    let totalAmount = 0;
+    let totalPaid = 0;
+    let totalRemaining = 0;
+    let unpaidCount = 0;
+    let activeCount = 0;
+    let cashTotal = 0;
+    let transferTotal = 0;
+    let qrisTotal = 0;
+
+    items.forEach((inv) => {
+      if (isExcludedFromTotals(inv)) return;
+      activeCount += 1;
+      totalAmount += Number(inv.totalAmount || 0);
+      totalPaid += Number(inv.paidAmount || 0);
+      totalRemaining += Number(inv.remainingAmount || 0);
+      if (Number(inv.remainingAmount || 0) > 0) unpaidCount += 1;
+
+      const activePays = (inv.payments || []).filter((p) => p.recognitionStatus !== 'REFUNDED');
+      activePays.forEach((p) => {
+        const method = String(p.paymentMethod || '').toUpperCase();
+        const amt = Number(p.amount || 0);
+        if (method === 'CASH') cashTotal += amt;
+        else if (method === 'QRIS') qrisTotal += amt;
+        else transferTotal += amt;
+      });
+    });
+
+    return {
+      totalAmount,
+      totalPaid,
+      totalRemaining,
+      unpaidCount,
+      activeCount,
+      cashTotal,
+      transferTotal,
+      qrisTotal,
+    };
+  };
+
+  // Group filteredInvoices strictly preserving current sort order
+  const invoiceDateGroups = (() => {
+    const groups: Array<{
+      dateKey: string;
+      items: Invoice[];
+      totals: ReturnType<typeof accumulateTotals>;
+    }> = [];
+    const indexMap = new Map<string, number>();
+
+    filteredInvoices.forEach((inv) => {
+      const key = getInvoiceDateKey(inv) || 'TANPA_TANGGAL';
+      const existingIdx = indexMap.get(key);
+      if (existingIdx !== undefined) {
+        groups[existingIdx].items.push(inv);
+      } else {
+        indexMap.set(key, groups.length);
+        groups.push({
+          dateKey: key,
+          items: [inv],
+          totals: {
+            totalAmount: 0,
+            totalPaid: 0,
+            totalRemaining: 0,
+            unpaidCount: 0,
+            activeCount: 0,
+            cashTotal: 0,
+            transferTotal: 0,
+            qrisTotal: 0,
+          },
+        });
+      }
+    });
+
+    groups.forEach((g) => {
+      g.totals = accumulateTotals(g.items);
+    });
+    return groups;
+  })();
+
+  const overallSummary = accumulateTotals(filteredInvoices);
+
+  const isDateGroupExpanded = (dateKey: string, groupIdx: number): boolean => {
+    // Auto-expand when user searches or filters down to 1-2 groups
+    if (searchTerm.trim().length > 0 || dateFilterMode === 'TODAY' || dateFilterMode === 'SINGLE') {
+      return true;
+    }
+    if (Object.prototype.hasOwnProperty.call(expandedDates, dateKey)) {
+      return expandedDates[dateKey];
+    }
+    // Default: open Today + first 2 most relevant groups so page stays clean & scannable
+    return dateKey === todayStr || groupIdx < 3;
+  };
+
+  const toggleDateGroup = (dateKey: string, currentExpanded: boolean) => {
+    setExpandedDates((prev) => ({
+      ...prev,
+      [dateKey]: !currentExpanded,
+    }));
+  };
+
+  const allGroupsExpanded =
+    invoiceDateGroups.length > 0 &&
+    invoiceDateGroups.every((g, idx) => isDateGroupExpanded(g.dateKey, idx));
+
+  const handleToggleAllGroups = () => {
+    const nextState = !allGroupsExpanded;
+    const map: Record<string, boolean> = {};
+    invoiceDateGroups.forEach((g) => {
+      map[g.dateKey] = nextState;
+    });
+    setExpandedDates(map);
+  };
 
   const PAYMENT_METHOD_OPTIONS: Array<{
     value: 'TRANSFER' | 'QRIS' | 'CASH';
@@ -472,213 +642,474 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
       )}
 
       {/* Filter and Search Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center gap-3">
-        <div className="relative flex-1 w-full">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Cari nomor invoice (e.g. INV-20260902-0001), nama pasien, no. RM..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:bg-white transition-all"
-          />
+      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+          <div className="relative flex-1 w-full">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Cari nomor invoice (e.g. INV-20260902-0001), nama pasien, no. RM..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:bg-white transition-all"
+            />
+          </div>
+
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto">
+            <select
+              value={dateSort}
+              onChange={(e) => setDateSort(e.target.value as 'TODAY_FIRST' | 'DATE_DESC' | 'DATE_ASC')}
+              className="flex-1 sm:flex-initial py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all cursor-pointer"
+            >
+              <option value="TODAY_FIRST">Urutan: Hari Ini Dulu</option>
+              <option value="DATE_DESC">Urutan: Tanggal Terbaru</option>
+              <option value="DATE_ASC">Urutan: Tanggal Terlama</option>
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="flex-1 sm:flex-initial py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all cursor-pointer"
+            >
+              <option value="ALL">Semua Status Invoice</option>
+              <option value="PAID">PAID (Lunas)</option>
+              <option value="PARTIAL">PARTIAL (Ada Sisa Tagihan)</option>
+              <option value="UNPAID">UNPAID (Belum Bayar)</option>
+              <option value="CANCELLED">CANCELLED (Dibatalkan)</option>
+            </select>
+          </div>
         </div>
 
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 w-full sm:w-auto">
-          <select
-            value={dateSort}
-            onChange={(e) => setDateSort(e.target.value as 'TODAY_FIRST' | 'DATE_DESC' | 'DATE_ASC')}
-            className="flex-1 sm:flex-initial py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all cursor-pointer"
-          >
-            <option value="TODAY_FIRST">Urutan: Hari Ini Dulu</option>
-            <option value="DATE_DESC">Urutan: Tanggal Terbaru</option>
-            <option value="DATE_ASC">Urutan: Tanggal Terlama</option>
-          </select>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="flex-1 sm:flex-initial py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all cursor-pointer"
-          >
-            <option value="ALL">Semua Status Invoice</option>
-            <option value="PAID">PAID (Lunas)</option>
-            <option value="PARTIAL">PARTIAL (Ada Sisa Tagihan)</option>
-            <option value="UNPAID">UNPAID (Belum Bayar)</option>
-            <option value="CANCELLED">CANCELLED (Dibatalkan)</option>
-          </select>
+        {/* Period Filter & View Mode Row */}
+        <div className="pt-2.5 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 mr-1">
+              <Calendar className="w-3.5 h-3.5 text-slate-400" />
+              Periode:
+            </span>
+            {[
+              { id: 'ALL' as const, label: 'Semua Tanggal' },
+              { id: 'TODAY' as const, label: `Hari Ini (${todayInvoiceCount})` },
+              { id: 'LAST_7' as const, label: '7 Hari' },
+              { id: 'MONTH' as const, label: 'Bulan Ini' },
+              { id: 'SINGLE' as const, label: 'Pilih Tanggal' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setDateFilterMode(tab.id)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                  dateFilterMode === tab.id
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+
+            {dateFilterMode === 'SINGLE' && (
+              <input
+                type="date"
+                value={customDate}
+                onChange={(e) => setCustomDate(e.target.value)}
+                className="py-1 px-2.5 bg-white border border-sky-300 rounded-lg text-[11px] font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 self-start md:self-auto">
+            {viewMode === 'GROUPED' && invoiceDateGroups.length > 1 && searchTerm.trim().length === 0 && (
+              <button
+                type="button"
+                onClick={handleToggleAllGroups}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 transition-colors cursor-pointer"
+              >
+                {allGroupsExpanded ? 'Tutup Semua' : 'Buka Semua'}
+              </button>
+            )}
+            <div className="inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setViewMode('GROUPED')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-all ${
+                  viewMode === 'GROUPED'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+                title="Kelompokkan invoice per hari/tanggal"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Per Hari</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('FLAT')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-all ${
+                  viewMode === 'FLAT'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+                title="Tampilkan sebagai satu tabel datar"
+              >
+                <List className="w-3.5 h-3.5" />
+                <span>Daftar</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Invoices Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-slate-500 uppercase text-[11px] font-black tracking-wider border-b border-slate-200">
-              <tr>
-                <th className="py-3.5 px-4">No. Invoice &amp; Tanggal</th>
-                <th className="py-3.5 px-4">Pasien &amp; Booking</th>
-                <th className="py-3.5 px-4">Paket Khitan</th>
-                <th className="py-3.5 px-4">Total Biaya</th>
-                <th className="py-3.5 px-4">Telah Dibayar</th>
-                <th className="py-3.5 px-4">Sisa Tagihan</th>
-                <th className="py-3.5 px-4">Status</th>
-                <th className="py-3.5 px-4 text-right">Aksi Kasir</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredInvoices.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-10 text-center text-slate-400 font-medium">
-                    Tidak ada data invoice yang sesuai filter.
-                  </td>
-                </tr>
-              ) : (
-                filteredInvoices.map((inv, idx) => {
-                  const isTodayInvoice = getInvoiceDateKey(inv) === todayStr;
-                  return (
-                  <tr
-                    key={`cashier-inv-${inv.id}-${idx}`}
-                    className={`transition-colors ${
-                      isTodayInvoice ? 'bg-sky-50/35 hover:bg-sky-50/70' : 'hover:bg-slate-50/80'
-                    }`}
-                  >
-                    <td className="py-3.5 px-4">
-                      <div className="font-mono font-bold text-slate-900 text-xs">{inv.invoiceNumber}</div>
-                      <div className={`text-[11px] font-medium mt-0.5 flex items-center gap-1.5 flex-wrap ${isTodayInvoice ? 'text-sky-700 font-bold' : 'text-slate-400'}`}>
-                        <span>{inv.invoiceDate}</span>
-                        {isTodayInvoice && (
-                          <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
-                            Hari Ini
-                          </span>
-                        )}
-                      </div>
-                      <span className="inline-block mt-1 text-[9px] font-black px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 uppercase tracking-wider">
-                        {inv.branchCode || 'PUSAT'}
+      {/* Compact Summary Strip (follows active filter) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs">
+          <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+            Invoice Aktif
+          </div>
+          <div className="text-lg font-black text-slate-900 mt-0.5 font-mono">
+            {overallSummary.activeCount}
+          </div>
+          <div className="text-[11px] font-medium text-slate-500 mt-0.5">
+            Tersebar di {invoiceDateGroups.length} hari/tanggal
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-emerald-200/80 p-3.5 shadow-2xs">
+          <div className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
+            Kas Masuk (Terbayar)
+          </div>
+          <div className="text-lg font-black text-emerald-700 mt-0.5 font-mono">
+            {formatRupiah(overallSummary.totalPaid)}
+          </div>
+          <div className="text-[10.5px] font-medium text-slate-500 mt-0.5 truncate" title={`Tunai: ${formatRupiah(overallSummary.cashTotal)} • Transfer: ${formatRupiah(overallSummary.transferTotal)} • QRIS: ${formatRupiah(overallSummary.qrisTotal)}`}>
+            Tunai {formatRupiah(overallSummary.cashTotal)} • Trf {formatRupiah(overallSummary.transferTotal)} • QRIS {formatRupiah(overallSummary.qrisTotal)}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-rose-200/80 p-3.5 shadow-2xs">
+          <div className="text-[10px] font-black uppercase tracking-wider text-rose-600">
+            Sisa Tagihan (Piutang)
+          </div>
+          <div className="text-lg font-black text-rose-600 mt-0.5 font-mono">
+            {formatRupiah(overallSummary.totalRemaining)}
+          </div>
+          <div className="text-[11px] font-medium text-slate-500 mt-0.5">
+            Dari total {formatRupiah(overallSummary.totalAmount)}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-amber-200/80 p-3.5 shadow-2xs">
+          <div className="text-[10px] font-black uppercase tracking-wider text-amber-700">
+            Menunggu Pelunasan
+          </div>
+          <div className="text-lg font-black text-amber-700 mt-0.5 font-mono">
+            {overallSummary.unpaidCount}
+          </div>
+          <div className="text-[11px] font-medium text-slate-500 mt-0.5">
+            {overallSummary.unpaidCount === 0 ? 'Semua invoice lunas' : 'Invoice PARTIAL / UNPAID'}
+          </div>
+        </div>
+      </div>
+
+      {/* Invoice List: Grouped by Day/Date or Flat Table */}
+      {(() => {
+        const renderInvoiceRow = (inv: Invoice, idx: number, showDateSub: boolean) => {
+          const isTodayInvoice = getInvoiceDateKey(inv) === todayStr;
+          const isCancelledOrVoid = isExcludedFromTotals(inv);
+          return (
+            <tr
+              key={`cashier-inv-${inv.id}-${idx}`}
+              className={`transition-colors ${
+                isCancelledOrVoid
+                  ? 'bg-slate-50/60 opacity-70 hover:opacity-100'
+                  : isTodayInvoice && !showDateSub
+                  ? 'bg-sky-50/35 hover:bg-sky-50/70'
+                  : 'hover:bg-slate-50/80'
+              }`}
+            >
+              <td className="py-3.5 px-4">
+                <div className="font-mono font-bold text-slate-900 text-xs">{inv.invoiceNumber}</div>
+                {showDateSub && (
+                  <div className={`text-[11px] font-medium mt-0.5 flex items-center gap-1.5 flex-wrap ${isTodayInvoice ? 'text-sky-700 font-bold' : 'text-slate-400'}`}>
+                    <span>{inv.invoiceDate}</span>
+                    {isTodayInvoice && (
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        Hari Ini
                       </span>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <div className="font-extrabold text-slate-900 text-xs">{inv.patientName}</div>
-                      <div className="font-mono text-[11px] text-sky-700 font-bold">{inv.rmNumber}</div>
-                      <div className="text-[10px] text-slate-400 font-medium">Wali: {inv.guardianName}</div>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                        inv.categoryCode === 'VIP' ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-slate-100 text-slate-700'
-                      }`}>
-                        {inv.categoryCode}
-                      </span>
-                      <div className="text-xs font-semibold text-slate-800 mt-0.5">{inv.packageName}</div>
-                    </td>
-                    <td className="py-3.5 px-4 font-extrabold text-slate-900 text-xs">
-                      {formatRupiah(inv.totalAmount)}
-                    </td>
-                    <td className="py-3.5 px-4 font-bold text-emerald-600 text-xs">
-                      <div>{formatRupiah(inv.paidAmount)}</div>
-                      {(() => {
-                        const activePays = (inv.payments || []).filter(
-                          (p) => p.recognitionStatus !== 'REFUNDED'
-                        );
-                        if (activePays.length > 0) {
+                    )}
+                  </div>
+                )}
+                <span className="inline-block mt-1 text-[9px] font-black px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 uppercase tracking-wider">
+                  {inv.branchCode || 'PUSAT'}
+                </span>
+              </td>
+              <td className="py-3.5 px-4">
+                <div className="font-extrabold text-slate-900 text-xs">{inv.patientName}</div>
+                <div className="font-mono text-[11px] text-sky-700 font-bold">{inv.rmNumber}</div>
+                <div className="text-[10px] text-slate-400 font-medium">Wali: {inv.guardianName}</div>
+              </td>
+              <td className="py-3.5 px-4">
+                <span className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                  inv.categoryCode === 'VIP' ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-slate-100 text-slate-700'
+                }`}>
+                  {inv.categoryCode}
+                </span>
+                <div className="text-xs font-semibold text-slate-800 mt-0.5">{inv.packageName}</div>
+              </td>
+              <td className="py-3.5 px-4 font-extrabold text-slate-900 text-xs">
+                {formatRupiah(inv.totalAmount)}
+              </td>
+              <td className="py-3.5 px-4 font-bold text-emerald-600 text-xs">
+                <div>{formatRupiah(inv.paidAmount)}</div>
+                {(() => {
+                  const activePays = (inv.payments || []).filter(
+                    (p) => p.recognitionStatus !== 'REFUNDED'
+                  );
+                  if (activePays.length > 0) {
+                    return (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {activePays.map((p, pIdx) => {
+                          const meta = getPaymentMethodMeta(p.paymentMethod);
                           return (
-                            <div className="flex flex-wrap gap-1 mt-1">
-                              {activePays.map((p, pIdx) => {
-                                const meta = getPaymentMethodMeta(p.paymentMethod);
-                                return (
-                                  <span
-                                    key={`tbl-pay-${p.id}-${pIdx}`}
-                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${meta.badgeClass}`}
-                                    title={`${p.paymentType}: ${meta.label} (${formatRupiah(p.amount)})`}
-                                  >
-                                    {activePays.length > 1 ? `${p.paymentType === 'DP' ? 'DP' : 'LNS'}: ` : ''}
-                                    {meta.shortLabel}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          );
-                        }
-                        if (inv.paidAmount > 0) {
-                          return (
-                            <span className="inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 uppercase">
-                              Metode belum tercatat
+                            <span
+                              key={`tbl-pay-${p.id}-${pIdx}`}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${meta.badgeClass}`}
+                              title={`${p.paymentType}: ${meta.label} (${formatRupiah(p.amount)})`}
+                            >
+                              {activePays.length > 1 ? `${p.paymentType === 'DP' ? 'DP' : 'LNS'}: ` : ''}
+                              {meta.shortLabel}
                             </span>
                           );
-                        }
-                        return null;
-                      })()}
-                    </td>
-                    <td className="py-3.5 px-4 font-extrabold text-xs">
-                      {inv.remainingAmount > 0 ? (
-                        <span className="text-rose-600">{formatRupiah(inv.remainingAmount)}</span>
-                      ) : (
-                        <span className="text-slate-400">Rp 0 (Lunas)</span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
-                        inv.status === 'PAID' ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' :
-                        inv.status === 'PARTIAL' ? 'bg-amber-100 text-amber-800 border border-amber-200' :
-                        inv.status === 'UNPAID' ? 'bg-rose-100 text-rose-800 border border-rose-200' :
-                        'bg-slate-100 text-slate-700'
-                      }`}>
-                        {inv.status}
+                        })}
+                      </div>
+                    );
+                  }
+                  if (inv.paidAmount > 0) {
+                    return (
+                      <span className="inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 uppercase">
+                        Metode belum tercatat
                       </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
-                      {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && inv.status !== 'VOID' && (
-                        <>
-                          <button
-                            onClick={() => handleOpenPayment(inv)}
-                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1 active:scale-95 whitespace-nowrap shrink-0"
-                          >
-                            <CreditCard className="w-3.5 h-3.5" />
-                            <span>Pelunasan</span>
-                          </button>
-                          <button
-                            onClick={() => handleOpenDpReceipt(inv)}
-                            className="px-3 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
-                            title="Cetak Kwitansi DP / Nota Sementara (sebelum pelunasan)"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            <span>Nota DP</span>
-                          </button>
-                        </>
-                      )}
-                      <button
-                        onClick={() => handleOpenPrint(inv, 'A4')}
-                        className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border border-slate-200 shadow-2xs active:scale-95 whitespace-nowrap shrink-0"
-                        title="Cetak Invoice Resmi (1 Lembar A4)"
-                      >
-                        <PrintInvoiceIcon size={14} />
-                        <span>Invoice A4</span>
-                      </button>
-                      {isInvoiceLocked(inv) ? (
-                        <span
-                          className="px-2.5 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                          title="Tindakan Selesai & Invoice Lunas — Pembayaran Terkunci Permanen"
-                        >
-                          <Lock className="w-3.5 h-3.5 text-emerald-700" />
-                          <span>Terkunci</span>
-                        </span>
-                      ) : (
-                        (currentUser?.role === 'admin' || currentUser?.role === 'owner') && inv.status !== 'CANCELLED' && inv.status !== 'VOID' && (
-                          <button
-                            onClick={() => handleVoidInvoice(inv)}
-                            className="px-2.5 py-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-xl text-xs font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                            title="Batalkan Invoice (VOID) & Kembalikan Stok"
-                          >
-                            VOID
-                          </button>
-                        )
-                      )}
-                    </td>
-                  </tr>
-                  );
-                })
+                    );
+                  }
+                  return null;
+                })()}
+              </td>
+              <td className="py-3.5 px-4 font-extrabold text-xs">
+                {inv.remainingAmount > 0 ? (
+                  <span className="text-rose-600">{formatRupiah(inv.remainingAmount)}</span>
+                ) : (
+                  <span className="text-slate-400">Rp 0 (Lunas)</span>
+                )}
+              </td>
+              <td className="py-3.5 px-4">
+                <span className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
+                  inv.status === 'PAID' ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' :
+                  inv.status === 'PARTIAL' ? 'bg-amber-100 text-amber-800 border border-amber-200' :
+                  inv.status === 'UNPAID' ? 'bg-rose-100 text-rose-800 border border-rose-200' :
+                  'bg-slate-100 text-slate-700'
+                }`}>
+                  {inv.status}
+                </span>
+              </td>
+              <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                {inv.status !== 'PAID' && !isCancelledOrVoid && (
+                  <>
+                    <button
+                      onClick={() => handleOpenPayment(inv)}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1 active:scale-95 whitespace-nowrap shrink-0"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>Pelunasan</span>
+                    </button>
+                    <button
+                      onClick={() => handleOpenDpReceipt(inv)}
+                      className="px-3 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+                      title="Cetak Kwitansi DP / Nota Sementara (sebelum pelunasan)"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Nota DP</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  onClick={() => handleOpenPrint(inv, 'A4')}
+                  className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border border-slate-200 shadow-2xs active:scale-95 whitespace-nowrap shrink-0"
+                  title="Cetak Invoice Resmi (1 Lembar A4)"
+                >
+                  <PrintInvoiceIcon size={14} />
+                  <span>Invoice A4</span>
+                </button>
+                {isInvoiceLocked(inv) ? (
+                  <span
+                    className="px-2.5 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                    title="Tindakan Selesai & Invoice Lunas — Pembayaran Terkunci Permanen"
+                  >
+                    <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Terkunci</span>
+                  </span>
+                ) : (
+                  (currentUser?.role === 'admin' || currentUser?.role === 'owner') && !isCancelledOrVoid && (
+                    <button
+                      onClick={() => handleVoidInvoice(inv)}
+                      className="px-2.5 py-1.5 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-xl text-xs font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                      title="Batalkan Invoice (VOID) & Kembalikan Stok"
+                    >
+                      VOID
+                    </button>
+                  )
+                )}
+              </td>
+            </tr>
+          );
+        };
+
+        const tableHeader = (showDateLabel: boolean) => (
+          <thead className="bg-slate-50/90 text-slate-500 uppercase text-[10.5px] font-black tracking-wider border-b border-slate-200">
+            <tr>
+              <th className="py-3 px-4">{showDateLabel ? 'No. Invoice & Tanggal' : 'No. Invoice'}</th>
+              <th className="py-3 px-4">Pasien &amp; Booking</th>
+              <th className="py-3 px-4">Paket Khitan</th>
+              <th className="py-3 px-4">Total Biaya</th>
+              <th className="py-3 px-4">Telah Dibayar</th>
+              <th className="py-3 px-4">Sisa Tagihan</th>
+              <th className="py-3 px-4">Status</th>
+              <th className="py-3 px-4 text-right">Aksi Kasir</th>
+            </tr>
+          </thead>
+        );
+
+        if (filteredInvoices.length === 0) {
+          return (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-10 text-center space-y-2">
+              <div className="w-11 h-11 mx-auto rounded-full bg-slate-100 text-slate-400 flex items-center justify-center">
+                <Receipt className="w-5 h-5" />
+              </div>
+              <div className="text-sm font-bold text-slate-700">
+                Tidak ada data invoice pada filter tanggal ini.
+              </div>
+              {dateFilterMode !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setDateFilterMode('ALL')}
+                  className="mt-1 px-3 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  Tampilkan Semua Tanggal
+                </button>
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </div>
+          );
+        }
+
+        if (viewMode === 'FLAT') {
+          return (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  {tableHeader(true)}
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredInvoices.map((inv, idx) => renderInvoiceRow(inv, idx, true))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="space-y-3.5">
+            {invoiceDateGroups.map((group, groupIdx) => {
+              const isTodayGroup = group.dateKey === todayStr;
+              const relBadge = getRelativeDayBadge(group.dateKey);
+              const expanded = isDateGroupExpanded(group.dateKey, groupIdx);
+
+              return (
+                <div
+                  key={`inv-group-${group.dateKey}`}
+                  className={`bg-white rounded-2xl border overflow-hidden shadow-xs transition-all ${
+                    isTodayGroup ? 'border-emerald-300 ring-1 ring-emerald-100' : 'border-slate-200'
+                  }`}
+                >
+                  {/* Day Group Header */}
+                  <button
+                    type="button"
+                    onClick={() => toggleDateGroup(group.dateKey, expanded)}
+                    className={`w-full px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-2.5 text-left transition-colors cursor-pointer ${
+                      isTodayGroup
+                        ? 'bg-emerald-50/70 hover:bg-emerald-50'
+                        : 'bg-slate-50/80 hover:bg-slate-100/80'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border ${
+                        isTodayGroup
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white text-slate-500 border-slate-200'
+                      }`}>
+                        {expanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-black text-slate-900">
+                            {formatDayGroupLabel(group.dateKey)}
+                          </span>
+                          {relBadge && (
+                            <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${relBadge.className}`}>
+                              {relBadge.label}
+                            </span>
+                          )}
+                          <span className="text-[11px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded-full border border-slate-200">
+                            {group.items.length} Invoice
+                          </span>
+                        </div>
+                        <div className="hidden sm:flex items-center gap-2 text-[10.5px] font-medium text-slate-500 mt-0.5">
+                          <span>Tunai: <strong className="text-slate-700">{formatRupiah(group.totals.cashTotal)}</strong></span>
+                          <span>•</span>
+                          <span>Transfer: <strong className="text-slate-700">{formatRupiah(group.totals.transferTotal)}</strong></span>
+                          <span>•</span>
+                          <span>QRIS: <strong className="text-slate-700">{formatRupiah(group.totals.qrisTotal)}</strong></span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Daily Totals Strip */}
+                    <div className="flex flex-wrap items-center gap-3 sm:gap-4 pl-9 md:pl-0 shrink-0">
+                      <div className="text-left md:text-right">
+                        <div className="text-[9.5px] font-bold uppercase text-slate-400">Kas Masuk</div>
+                        <div className="text-xs font-black text-emerald-700 font-mono">
+                          {formatRupiah(group.totals.totalPaid)}
+                        </div>
+                      </div>
+                      <div className="text-left md:text-right">
+                        <div className="text-[9.5px] font-bold uppercase text-slate-400">Sisa Tagihan</div>
+                        <div className={`text-xs font-black font-mono ${group.totals.totalRemaining > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                          {group.totals.totalRemaining > 0 ? formatRupiah(group.totals.totalRemaining) : 'Lunas'}
+                        </div>
+                      </div>
+                      <div className="text-left md:text-right">
+                        <div className="text-[9.5px] font-bold uppercase text-slate-400">Total Tagihan</div>
+                        <div className="text-xs font-black text-slate-900 font-mono">
+                          {formatRupiah(group.totals.totalAmount)}
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+
+                  {/* Collapsible Day Table */}
+                  {expanded && (
+                    <div className="overflow-x-auto border-t border-slate-200/80">
+                      <table className="w-full text-left text-sm">
+                        {tableHeader(false)}
+                        <tbody className="divide-y divide-slate-100">
+                          {group.items.map((inv, idx) => renderInvoiceRow(inv, idx, false))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* Modal Input Pembayaran / Pelunasan */}
       {isPaymentModalOpen && selectedInvoice && (

@@ -18,7 +18,7 @@ import { eq, and, or, lt, desc, sql, inArray, notInArray, ilike } from 'drizzle-
 import { 
   generateRMNumber, generateBookingNumber, generateInvoiceNumber, 
   generateCertificateNumber, generateFeeNumber, generateExpenseNumber, 
-  generateQueueNumber, generateStockMovementNumber, generateProductSKU,
+  generateQueueNumber, generateProcedureNumber, generateStockMovementNumber, generateProductSKU,
   generateDoctorCode, generateEmployeeCode, generateEmployeeFeeNumber, generatePayrollNumber
 } from './src/utils/numbering.ts';
 import { requireAuth, createSessionToken, type AuthRequest } from './src/middleware/auth.ts';
@@ -7846,7 +7846,7 @@ app.delete('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         notes: `${current.notes || ''}\n[Diarsipkan: ${reason} oleh ${performer}]`.trim(),
       }).where(eq(patients.id, patientId));
 
-      // Cancel active/waiting bookings & queues so they do not remain dangling
+      // Cancel active/waiting bookings, queues & procedures so they do not remain dangling
       await pool.query(
         `UPDATE bookings SET status = 'CANCELLED' 
          WHERE patient_id = $1 AND status NOT IN ('COMPLETED', 'CANCELLED')`,
@@ -7855,6 +7855,12 @@ app.delete('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
 
       await pool.query(
         `UPDATE queues SET status = 'CANCELLED' 
+         WHERE patient_id = $1 AND status NOT IN ('COMPLETED', 'CANCELLED')`,
+        [patientId]
+      ).catch(() => {});
+
+      await pool.query(
+        `UPDATE circumcision_procedures SET status = 'CANCELLED' 
          WHERE patient_id = $1 AND status NOT IN ('COMPLETED', 'CANCELLED')`,
         [patientId]
       ).catch(() => {});
@@ -8348,101 +8354,187 @@ const getClinicNowTimeWib = () => {
   }
 };
 
-// Check-in Pasien & Masuk Antrean Tindakan
+// Check-in Pasien & Masuk Antrean Tindakan (atomik via transaction + retry jika unique/sequence bentrok)
 app.post(['/api/bookings/:id/checkin', '/api/bookings/:id/check-in'], requireAuth, async (req: AuthRequest, res) => {
   try {
     const bookingId = Number(req.params.id);
+    if (!Number.isInteger(bookingId) || bookingId <= 0) {
+      return res.status(400).json({ error: 'ID booking tidak valid.' });
+    }
+
     const bk = await db.select().from(bookings).where(eq(bookings.id, bookingId));
-    if (bk.length === 0) return res.status(404).json({ error: 'Booking tidak ditemukan' });
+    if (bk.length === 0) return res.status(404).json({ error: 'Booking tidak ditemukan.' });
 
     const booking = bk[0];
+    if (booking.status === 'CANCELLED' || booking.status === 'NO_SHOW') {
+      return res.status(400).json({
+        error: `Booking berstatus ${booking.status}. Jadwalkan ulang terlebih dahulu sebelum check-in.`,
+      });
+    }
+
+    // Validasi referensi pasien & dokter agar tidak gagal FK di tengah transaksi
+    const [patientRow] = await db.select({ id: patients.id }).from(patients).where(eq(patients.id, booking.patientId)).limit(1);
+    if (!patientRow) {
+      return res.status(404).json({ error: 'Data pasien untuk booking ini tidak ditemukan.' });
+    }
+
+    const [doctorRow] = await db.select({ id: doctors.id, name: doctors.name }).from(doctors).where(eq(doctors.id, booking.doctorId)).limit(1);
+    if (!doctorRow) {
+      return res.status(400).json({
+        error: 'Dokter operator pada jadwal ini tidak ditemukan di master dokter. Silakan perbarui dokter melalui menu Edit Pasien/Booking terlebih dahulu.',
+      });
+    }
+
     const todayStr = getClinicTodayWib();
     const arrivedAt = getClinicNowTimeWib();
     const targetBranch = resolveTargetBranch(req, booking.branchCode);
+    const actorName = req.user?.name || req.user?.email || 'Staff';
 
-    // Update booking status
-    await db.update(bookings)
-      .set({ status: 'ARRIVED' })
-      .where(eq(bookings.id, bookingId));
-
-    // Reuse existing active queue row if already checked in, otherwise create a new one
-    const existingActiveQueue = await db.select().from(queues)
-      .where(and(eq(queues.bookingId, bookingId), notInArray(queues.status, ['COMPLETED', 'CANCELLED'])))
-      .limit(1);
+    // Sinkronkan sequence sebelum membuka transaksi agar tidak gagal primary key
+    await syncSerialSequence('queues');
+    await syncSerialSequence('circumcision_procedures');
+    await syncSerialSequence('booking_status_history');
 
     let queueRecord: any;
-    let queueNumber: string;
+    let queueNumber = '';
+    let lastErr: any = null;
 
-    if (existingActiveQueue.length > 0) {
-      queueNumber = existingActiveQueue[0].queueNumber;
-      const [updatedQ] = await db.update(queues)
-        .set({
-          queueDate: todayStr,
-          doctorId: booking.doctorId,
-          arrivedAt: existingActiveQueue[0].arrivedAt || arrivedAt,
-          branchCode: targetBranch,
-        })
-        .where(eq(queues.id, existingActiveQueue[0].id))
-        .returning();
-      queueRecord = updatedQ;
-    } else {
-      queueNumber = await generateQueueNumber(todayStr);
-      const q = await db.insert(queues).values({
-        queueNumber,
-        queueDate: todayStr,
-        bookingId,
-        patientId: booking.patientId,
-        doctorId: booking.doctorId,
-        status: 'WAITING',
-        arrivedAt,
-        branchCode: targetBranch,
-      }).returning();
-      queueRecord = q[0];
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      try {
+        const result = await db.transaction(async (tx) => {
+          // 1. Update booking status menjadi ARRIVED (jangan turunkan jika sudah COMPLETED)
+          if (booking.status !== 'COMPLETED') {
+            await tx.update(bookings)
+              .set({ status: 'ARRIVED' })
+              .where(eq(bookings.id, bookingId));
+          }
+
+          // 2. Reuse antrean aktif yang sudah ada, atau buat baru dengan nomor MAX+1
+          const existingActiveQueue = await tx.select().from(queues)
+            .where(and(eq(queues.bookingId, bookingId), notInArray(queues.status, ['COMPLETED', 'CANCELLED'])))
+            .limit(1);
+
+          let qRecord: any;
+          let qNumber: string;
+
+          if (existingActiveQueue.length > 0) {
+            qNumber = existingActiveQueue[0].queueNumber;
+            const [updatedQ] = await tx.update(queues)
+              .set({
+                queueDate: todayStr,
+                doctorId: booking.doctorId,
+                arrivedAt: existingActiveQueue[0].arrivedAt || arrivedAt,
+                branchCode: targetBranch,
+              })
+              .where(eq(queues.id, existingActiveQueue[0].id))
+              .returning();
+            qRecord = updatedQ;
+          } else {
+            const baseQNum = await generateQueueNumber(todayStr, tx);
+            qNumber = attempt === 1 ? baseQNum : `${baseQNum}-${attempt}`;
+            const [insertedQ] = await tx.insert(queues).values({
+              queueNumber: qNumber,
+              queueDate: todayStr,
+              bookingId,
+              patientId: booking.patientId,
+              doctorId: booking.doctorId,
+              status: 'WAITING',
+              arrivedAt,
+              branchCode: targetBranch,
+            }).returning();
+            qRecord = insertedQ;
+          }
+
+          // 3. Catat riwayat status
+          await tx.insert(bookingStatusHistory).values({
+            bookingId,
+            status: booking.status === 'COMPLETED' ? 'COMPLETED' : 'ARRIVED',
+            changedBy: actorName,
+            notes: `Pasien check-in, nomor antrean ${qNumber}`,
+          });
+
+          // 4. Siapkan / sinkronkan data tindakan (nomor PROC independen dari nomor antrean)
+          const existingProc = await tx.select().from(circumcisionProcedures)
+            .where(eq(circumcisionProcedures.bookingId, bookingId));
+
+          if (existingProc.length === 0) {
+            const baseProcNum = await generateProcedureNumber(todayStr, tx);
+            const procNumber = attempt === 1 ? baseProcNum : `${baseProcNum}-${attempt}`;
+            await tx.insert(circumcisionProcedures).values({
+              procedureNumber: procNumber,
+              bookingId,
+              patientId: booking.patientId,
+              doctorId: booking.doctorId,
+              procedureDate: todayStr,
+              procedureTime: booking.bookingTime,
+              status: 'WAITING',
+              methodType: booking.methodType || 'Metode Glans Pro Bipolar Pensealer',
+              anesthesiaType: booking.anesthesiaType || 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)',
+              branchCode: targetBranch,
+            });
+          } else {
+            const procRow = existingProc[0];
+            if (procRow.status === 'CANCELLED') {
+              await tx.update(circumcisionProcedures)
+                .set({
+                  status: 'WAITING',
+                  procedureDate: todayStr,
+                  procedureTime: booking.bookingTime || procRow.procedureTime,
+                  doctorId: booking.doctorId,
+                  methodType: booking.methodType || procRow.methodType,
+                  anesthesiaType: booking.anesthesiaType || procRow.anesthesiaType,
+                  branchCode: targetBranch,
+                })
+                .where(eq(circumcisionProcedures.id, procRow.id));
+            } else if (procRow.status !== 'COMPLETED') {
+              await tx.update(circumcisionProcedures)
+                .set({
+                  procedureDate: procRow.procedureDate < todayStr ? todayStr : procRow.procedureDate,
+                  doctorId: booking.doctorId,
+                  methodType: booking.methodType || procRow.methodType,
+                  anesthesiaType: booking.anesthesiaType || procRow.anesthesiaType,
+                  branchCode: targetBranch,
+                })
+                .where(eq(circumcisionProcedures.id, procRow.id));
+            }
+          }
+
+          return { qRecord, qNumber };
+        });
+
+        queueRecord = result.qRecord;
+        queueNumber = result.qNumber;
+        lastErr = null;
+        break;
+      } catch (txErr: any) {
+        lastErr = txErr;
+        const { isUnique, constraint } = isPgUniqueViolation(txErr);
+        if (isUnique && attempt < 5) {
+          console.warn(`[Check-In] Attempt ${attempt} hit unique violation (${constraint || 'unknown'}). Syncing sequences & retrying...`);
+          await syncSerialSequence('queues');
+          await syncSerialSequence('circumcision_procedures');
+          await syncSerialSequence('booking_status_history');
+          continue;
+        }
+        throw txErr;
+      }
     }
 
-    await db.insert(bookingStatusHistory).values({
-      bookingId,
-      status: 'ARRIVED',
-      changedBy: req.user?.name || 'Staff',
-      notes: `Pasien check-in, nomor antrean ${queueNumber}`,
-    });
+    if (lastErr) throw lastErr;
 
-    // Prepare or re-date existing uncompleted circumcision procedure record so overdue patients appear today
-    const existingProc = await db.select().from(circumcisionProcedures).where(eq(circumcisionProcedures.bookingId, bookingId));
-    if (existingProc.length === 0) {
-      const procNumber = `PROC-${todayStr.replace(/-/g, '')}-${queueNumber.replace('K-', '')}`;
-      await db.insert(circumcisionProcedures).values({
-        procedureNumber: procNumber,
-        bookingId,
-        patientId: booking.patientId,
-        doctorId: booking.doctorId,
-        procedureDate: todayStr,
-        procedureTime: booking.bookingTime,
-        status: 'WAITING',
-        methodType: booking.methodType || 'Metode Glans Pro Bipolar Pensealer',
-        anesthesiaType: booking.anesthesiaType || 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)',
-        branchCode: targetBranch,
-      });
-    } else if (existingProc[0].status !== 'COMPLETED' && existingProc[0].status !== 'CANCELLED') {
-      await db.update(circumcisionProcedures)
-        .set({
-          procedureDate: existingProc[0].procedureDate < todayStr ? todayStr : existingProc[0].procedureDate,
-          doctorId: booking.doctorId,
-          methodType: booking.methodType || existingProc[0].methodType,
-          anesthesiaType: booking.anesthesiaType || existingProc[0].anesthesiaType,
-          branchCode: targetBranch,
-        })
-        .where(eq(circumcisionProcedures.id, existingProc[0].id));
+    // Auto-ensure included items for this booking (non-blocking agar check-in yang sudah sukses tidak ikut gagal)
+    try {
+      await ensureIncludedItemsForBooking(bookingId);
+    } catch (itemErr: any) {
+      console.warn('[Check-In] Warning ensuring included items:', formatDbError(itemErr));
     }
-
-    // Auto-ensure included items for this booking
-    await ensureIncludedItemsForBooking(bookingId);
 
     await recordAudit('CHECKIN', 'QUEUE', queueNumber, req.user?.email || 'Staff', `Pasien antrean ${queueNumber}`);
     res.json({ success: true, queue: queueRecord });
   } catch (err: any) {
-    console.error(err);
-    res.status(500).json({ error: 'Gagal melakukan check-in antrean' });
+    const readableErr = formatDbError(err);
+    console.error('[Check-In Error]:', readableErr);
+    res.status(500).json({ error: `Gagal melakukan check-in antrean: ${readableErr}` });
   }
 });
 

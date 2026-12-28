@@ -1,10 +1,10 @@
 import { db } from '../db/index.ts';
 import { 
   patients, bookings, invoices, certificates, doctorFeeTransactions, 
-  expenseTransactions, queues, employees, employeeFeeTransactions, payrolls,
+  expenseTransactions, queues, circumcisionProcedures, employees, employeeFeeTransactions, payrolls,
   doctors
 } from '../db/schema.ts';
-import { desc, like, sql } from 'drizzle-orm';
+import { desc, eq, like, sql } from 'drizzle-orm';
 
 const pad = (num: number, size: number): string => {
   let s = String(num);
@@ -55,8 +55,7 @@ export async function generateRMNumber(): Promise<string> {
     (p) => db.select({ val: patients.rmNumber })
       .from(patients)
       .where(like(patients.rmNumber, `${p}%`))
-      .orderBy(desc(patients.rmNumber))
-      .limit(20),
+      .orderBy(desc(patients.rmNumber)),
     prefix,
     6
   );
@@ -95,8 +94,7 @@ export async function generateCertificateNumber(): Promise<string> {
     (p) => db.select({ val: certificates.certificateNumber })
       .from(certificates)
       .where(like(certificates.certificateNumber, `${p}%`))
-      .orderBy(desc(certificates.certificateNumber))
-      .limit(20),
+      .orderBy(desc(certificates.certificateNumber)),
     prefix,
     6
   );
@@ -109,23 +107,34 @@ export async function generateFeeNumber(): Promise<string> {
     (p) => db.select({ val: doctorFeeTransactions.feeNumber })
       .from(doctorFeeTransactions)
       .where(like(doctorFeeTransactions.feeNumber, `${p}%`))
-      .orderBy(desc(doctorFeeTransactions.feeNumber))
-      .limit(20),
+      .orderBy(desc(doctorFeeTransactions.feeNumber)),
     prefix,
     4
   );
 }
 
 export async function generateDoctorCode(): Promise<string> {
-  const result = await db.select({ count: sql<number>`count(*)` }).from(doctors);
-  const nextVal = Number(result[0]?.count || 0) + 1;
-  return `DOC-${pad(nextVal, 3)}`;
+  const prefix = 'DOC-';
+  return getNextSequentialNumber(
+    (p) => db.select({ val: doctors.code })
+      .from(doctors)
+      .where(like(doctors.code, `${p}%`))
+      .orderBy(desc(doctors.code)),
+    prefix,
+    3
+  );
 }
 
 export async function generateEmployeeCode(): Promise<string> {
-  const result = await db.select({ count: sql<number>`count(*)` }).from(employees);
-  const nextVal = Number(result[0]?.count || 0) + 1;
-  return `EMP-${pad(nextVal, 3)}`;
+  const prefix = 'EMP-';
+  return getNextSequentialNumber(
+    (p) => db.select({ val: employees.employeeCode })
+      .from(employees)
+      .where(like(employees.employeeCode, `${p}%`))
+      .orderBy(desc(employees.employeeCode)),
+    prefix,
+    3
+  );
 }
 
 export async function generateEmployeeFeeNumber(): Promise<string> {
@@ -135,23 +144,20 @@ export async function generateEmployeeFeeNumber(): Promise<string> {
     (p) => db.select({ val: employeeFeeTransactions.feeNumber })
       .from(employeeFeeTransactions)
       .where(like(employeeFeeTransactions.feeNumber, `${p}%`))
-      .orderBy(desc(employeeFeeTransactions.feeNumber))
-      .limit(20),
+      .orderBy(desc(employeeFeeTransactions.feeNumber)),
     prefix,
     4
   );
 }
 
 export async function generatePayrollNumber(monthStr?: string): Promise<string> {
-  const d = new Date();
-  const period = monthStr ? monthStr.replace('-', '') : `${d.getFullYear()}${pad(d.getMonth() + 1, 2)}`;
+  const period = monthStr ? monthStr.replace('-', '') : getTodayDateStr().slice(0, 6);
   const prefix = `PAYROLL-${period}-`;
   return getNextSequentialNumber(
     (p) => db.select({ val: payrolls.payrollNumber })
       .from(payrolls)
       .where(like(payrolls.payrollNumber, `${p}%`))
-      .orderBy(desc(payrolls.payrollNumber))
-      .limit(20),
+      .orderBy(desc(payrolls.payrollNumber)),
     prefix,
     3
   );
@@ -159,17 +165,45 @@ export async function generatePayrollNumber(monthStr?: string): Promise<string> 
 
 export async function generateExpenseNumber(): Promise<string> {
   const dateStr = getTodayDateStr();
-  const result = await db.select({ count: sql<number>`count(*)` }).from(expenseTransactions);
-  const nextVal = Number(result[0]?.count || 0) + 1;
-  return `EXP-${dateStr}-${pad(nextVal, 4)}`;
+  const prefix = `EXP-${dateStr}-`;
+  return getNextSequentialNumber(
+    (p) => db.select({ val: expenseTransactions.transactionNumber })
+      .from(expenseTransactions)
+      .where(like(expenseTransactions.transactionNumber, `${p}%`))
+      .orderBy(desc(expenseTransactions.transactionNumber)),
+    prefix,
+    4
+  );
 }
 
-export async function generateQueueNumber(date: string): Promise<string> {
-  const result = await db.select({ count: sql<number>`count(*)` })
+export async function generateQueueNumber(date: string, client: any = db): Promise<string> {
+  const rows = await client.select({ val: queues.queueNumber })
     .from(queues)
-    .where(sql`queue_date = ${date}`);
-  const nextVal = Number(result[0]?.count || 0) + 1;
-  return `K-${pad(nextVal, 3)}`;
+    .where(eq(queues.queueDate, date));
+
+  let maxNum = 0;
+  for (const row of rows) {
+    const raw = String(row.val || '').trim();
+    const match = raw.match(/(\d+)$/);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (!isNaN(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `K-${pad(maxNum + 1, 3)}`;
+}
+
+export async function generateProcedureNumber(date?: string, client: any = db): Promise<string> {
+  const dateClean = date ? date.replace(/-/g, '').slice(0, 8) : getTodayDateStr();
+  const prefix = `PROC-${dateClean}-`;
+  return getNextSequentialNumber(
+    (p) => client.select({ val: circumcisionProcedures.procedureNumber })
+      .from(circumcisionProcedures)
+      .where(like(circumcisionProcedures.procedureNumber, `${p}%`))
+      .orderBy(desc(circumcisionProcedures.procedureNumber)),
+    prefix,
+    4
+  );
 }
 
 export async function generateStockMovementNumber(): Promise<string> {
