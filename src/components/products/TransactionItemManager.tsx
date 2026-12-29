@@ -20,6 +20,12 @@ import {
   ChevronRight,
 } from 'lucide-react';
 
+interface DeclinedDrugsState {
+  antiNyeri?: boolean;
+  antiBengkak?: boolean;
+  antiBiotik?: boolean;
+}
+
 interface TransactionItemManagerProps {
   bookingId: number;
   patientName: string;
@@ -27,6 +33,14 @@ interface TransactionItemManagerProps {
   packageName?: string;
   isReadOnly?: boolean;
   onItemsChanged?: () => void;
+  declinedDrugs?: DeclinedDrugsState;
+  onDeclinedDrugsChange?: (next: DeclinedDrugsState) => void;
+  onMedicationStatusChange?: (status: {
+    antiNyeriReady: boolean;
+    antiBengkakReady: boolean;
+    antiBiotikReady: boolean;
+    loading: boolean;
+  }) => void;
 }
 
 const ALL_CELANA_SIZES: CelanaSize[] = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
@@ -47,6 +61,9 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
   packageName = 'Smart Klamp',
   isReadOnly = false,
   onItemsChanged,
+  declinedDrugs,
+  onDeclinedDrugsChange,
+  onMedicationStatusChange,
 }) => {
   const {
     products,
@@ -164,6 +181,30 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
   const currentAntiBiotikItem = useMemo(() => {
     return items.find((i) => i.itemType === 'INCLUDED' && (i.category === 'OBAT' || i.category === 'OBAT_ORAL') && getDrugMeta(i).drugClassification === 'ANTI_BIOTIK');
   }, [items]);
+
+  const isAntiNyeriDeclined = Boolean(declinedDrugs?.antiNyeri && !currentAntiNyeriItem);
+  const isAntiBengkakDeclined = Boolean(declinedDrugs?.antiBengkak && !currentAntiBengkakItem);
+  const isAntiBiotikDeclined = Boolean(declinedDrugs?.antiBiotik && !currentAntiBiotikItem);
+
+  useEffect(() => {
+    if (onMedicationStatusChange) {
+      onMedicationStatusChange({
+        antiNyeriReady: Boolean(currentAntiNyeriItem || declinedDrugs?.antiNyeri),
+        antiBengkakReady: Boolean(currentAntiBengkakItem || declinedDrugs?.antiBengkak),
+        antiBiotikReady: Boolean(currentAntiBiotikItem || declinedDrugs?.antiBiotik),
+        loading: isLoading,
+      });
+    }
+  }, [
+    currentAntiNyeriItem,
+    currentAntiBengkakItem,
+    currentAntiBiotikItem,
+    declinedDrugs?.antiNyeri,
+    declinedDrugs?.antiBengkak,
+    declinedDrugs?.antiBiotik,
+    isLoading,
+    onMedicationStatusChange,
+  ]);
 
   // Group obat products by classification
   const antiNyeriProducts = useMemo(() => {
@@ -320,28 +361,42 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
   };
 
   // Handle Changing one of the 3 medications (Anti Nyeri, Anti Bengkak, Antibiotik)
+  // Pass -1 to explicitly mark "Tidak Mendapatkan Obat" (no stock deduction)
   const handleSelectDrug = async (classification: DrugClassification, productId: number) => {
     if (isReadOnly || isUpdatingSelection) return;
+    if (!productId || isNaN(productId)) return;
 
     try {
       setIsUpdatingSelection(true);
-      const payload: any = {};
-      if (classification === 'ANTI_NYERI') {
-        payload.antiNyeriId = productId;
-        payload.antiBengkakId = currentAntiBengkakItem?.productId;
-        payload.antiBiotikId = currentAntiBiotikItem?.productId;
-      } else if (classification === 'ANTI_BENGKAK') {
-        payload.antiNyeriId = currentAntiNyeriItem?.productId;
-        payload.antiBengkakId = productId;
-        payload.antiBiotikId = currentAntiBiotikItem?.productId;
-      } else if (classification === 'ANTI_BIOTIK') {
-        payload.antiNyeriId = currentAntiNyeriItem?.productId;
-        payload.antiBengkakId = currentAntiBengkakItem?.productId;
-        payload.antiBiotikId = productId;
-      }
+      const nextDeclined: DeclinedDrugsState = { ...(declinedDrugs || {}) };
+      if (classification === 'ANTI_NYERI') nextDeclined.antiNyeri = productId === -1;
+      if (classification === 'ANTI_BENGKAK') nextDeclined.antiBengkak = productId === -1;
+      if (classification === 'ANTI_BIOTIK') nextDeclined.antiBiotik = productId === -1;
+
+      const payload: any = {
+        antiNyeriId:
+          classification === 'ANTI_NYERI'
+            ? productId
+            : nextDeclined.antiNyeri
+            ? -1
+            : currentAntiNyeriItem?.productId,
+        antiBengkakId:
+          classification === 'ANTI_BENGKAK'
+            ? productId
+            : nextDeclined.antiBengkak
+            ? -1
+            : currentAntiBengkakItem?.productId,
+        antiBiotikId:
+          classification === 'ANTI_BIOTIK'
+            ? productId
+            : nextDeclined.antiBiotik
+            ? -1
+            : currentAntiBiotikItem?.productId,
+      };
 
       const res = await updatePackageSelections(bookingId, { obatSelection: payload });
       if (res.success) {
+        if (onDeclinedDrugsChange) onDeclinedDrugsChange(nextDeclined);
         await loadItems();
         if (onItemsChanged) onItemsChanged();
       }
@@ -524,11 +579,26 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
                   </p>
 
                   {/* Active selection badge */}
-                  <div className="mt-2 p-2 bg-white rounded-lg border border-purple-200 text-xs">
-                    <div className="text-[10px] text-purple-600 font-bold uppercase">Terpilih untuk Pasien:</div>
-                    <div className="font-bold text-slate-900 truncate">
-                      {currentAntiNyeriItem?.productName || 'Belum dipilih'}
+                  <div className={`mt-2 p-2 rounded-lg border text-xs ${
+                    isAntiNyeriDeclined
+                      ? 'bg-slate-100 border-slate-300'
+                      : !currentAntiNyeriItem
+                      ? 'bg-rose-50 border-rose-300 ring-1 ring-rose-200'
+                      : 'bg-white border-purple-200'
+                  }`}>
+                    <div className={`text-[10px] font-bold uppercase ${
+                      isAntiNyeriDeclined ? 'text-slate-500' : !currentAntiNyeriItem ? 'text-rose-600' : 'text-purple-600'
+                    }`}>
+                      {isAntiNyeriDeclined ? 'Status Obat:' : !currentAntiNyeriItem ? 'Wajib Dipilih:' : 'Terpilih untuk Pasien:'}
                     </div>
+                    <div className={`font-bold truncate ${
+                      isAntiNyeriDeclined ? 'text-slate-700' : !currentAntiNyeriItem ? 'text-rose-700' : 'text-slate-900'
+                    }`}>
+                      {isAntiNyeriDeclined ? 'Tidak Mendapatkan Obat' : currentAntiNyeriItem?.productName || 'Belum dipilih'}
+                    </div>
+                    {isAntiNyeriDeclined && (
+                      <div className="text-[10px] text-slate-500 mt-0.5">Stok tidak dikurangi</div>
+                    )}
                     {currentAntiNyeriItem && (
                       <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
                         <span className="bg-purple-50 text-purple-800 px-1.5 py-0.2 rounded font-semibold border border-purple-100">
@@ -580,11 +650,16 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
                   <select
                     id="select-anti-nyeri"
                     disabled={isReadOnly || isUpdatingSelection}
-                    value={currentAntiNyeriItem?.productId || ''}
+                    value={isAntiNyeriDeclined ? -1 : currentAntiNyeriItem?.productId || ''}
                     onChange={(e) => handleSelectDrug('ANTI_NYERI', Number(e.target.value))}
-                    className="w-full px-2.5 py-1.5 bg-white border border-purple-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-purple-400 cursor-pointer disabled:opacity-60"
+                    className={`w-full px-2.5 py-1.5 bg-white border rounded-lg text-xs font-bold text-slate-800 focus:ring-2 cursor-pointer disabled:opacity-60 ${
+                      !currentAntiNyeriItem && !isAntiNyeriDeclined
+                        ? 'border-rose-400 focus:ring-rose-300'
+                        : 'border-purple-300 focus:ring-purple-400'
+                    }`}
                   >
-                    <option value="" disabled>-- Pilih Obat Anti Nyeri --</option>
+                    <option value="" disabled>-- Wajib Pilih Obat Anti Nyeri --</option>
+                    <option value={-1}>Tidak Mendapatkan Obat (Tidak Diberikan)</option>
                     {antiNyeriProducts
                       .filter((p) => {
                         if (antiNyeriTypeFilter === 'ALL') return true;
@@ -618,11 +693,26 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
                   </p>
 
                   {/* Active selection badge */}
-                  <div className="mt-2 p-2 bg-white rounded-lg border border-amber-200 text-xs">
-                    <div className="text-[10px] text-amber-600 font-bold uppercase">Terpilih untuk Pasien:</div>
-                    <div className="font-bold text-slate-900 truncate">
-                      {currentAntiBengkakItem?.productName || 'Belum dipilih'}
+                  <div className={`mt-2 p-2 rounded-lg border text-xs ${
+                    isAntiBengkakDeclined
+                      ? 'bg-slate-100 border-slate-300'
+                      : !currentAntiBengkakItem
+                      ? 'bg-rose-50 border-rose-300 ring-1 ring-rose-200'
+                      : 'bg-white border-amber-200'
+                  }`}>
+                    <div className={`text-[10px] font-bold uppercase ${
+                      isAntiBengkakDeclined ? 'text-slate-500' : !currentAntiBengkakItem ? 'text-rose-600' : 'text-amber-600'
+                    }`}>
+                      {isAntiBengkakDeclined ? 'Status Obat:' : !currentAntiBengkakItem ? 'Wajib Dipilih:' : 'Terpilih untuk Pasien:'}
                     </div>
+                    <div className={`font-bold truncate ${
+                      isAntiBengkakDeclined ? 'text-slate-700' : !currentAntiBengkakItem ? 'text-rose-700' : 'text-slate-900'
+                    }`}>
+                      {isAntiBengkakDeclined ? 'Tidak Mendapatkan Obat' : currentAntiBengkakItem?.productName || 'Belum dipilih'}
+                    </div>
+                    {isAntiBengkakDeclined && (
+                      <div className="text-[10px] text-slate-500 mt-0.5">Stok tidak dikurangi</div>
+                    )}
                     {currentAntiBengkakItem && (
                       <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
                         <span className="bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded font-semibold border border-amber-100">
@@ -674,11 +764,16 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
                   <select
                     id="select-anti-bengkak"
                     disabled={isReadOnly || isUpdatingSelection}
-                    value={currentAntiBengkakItem?.productId || ''}
+                    value={isAntiBengkakDeclined ? -1 : currentAntiBengkakItem?.productId || ''}
                     onChange={(e) => handleSelectDrug('ANTI_BENGKAK', Number(e.target.value))}
-                    className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-400 cursor-pointer disabled:opacity-60"
+                    className={`w-full px-2.5 py-1.5 bg-white border rounded-lg text-xs font-bold text-slate-800 focus:ring-2 cursor-pointer disabled:opacity-60 ${
+                      !currentAntiBengkakItem && !isAntiBengkakDeclined
+                        ? 'border-rose-400 focus:ring-rose-300'
+                        : 'border-amber-300 focus:ring-amber-400'
+                    }`}
                   >
-                    <option value="" disabled>-- Pilih Obat Anti Bengkak --</option>
+                    <option value="" disabled>-- Wajib Pilih Obat Anti Bengkak --</option>
+                    <option value={-1}>Tidak Mendapatkan Obat (Tidak Diberikan)</option>
                     {antiBengkakProducts
                       .filter((p) => {
                         if (antiBengkakTypeFilter === 'ALL') return true;
@@ -712,11 +807,26 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
                   </p>
 
                   {/* Active selection badge */}
-                  <div className="mt-2 p-2 bg-white rounded-lg border border-sky-200 text-xs">
-                    <div className="text-[10px] text-sky-600 font-bold uppercase">Terpilih untuk Pasien:</div>
-                    <div className="font-bold text-slate-900 truncate">
-                      {currentAntiBiotikItem?.productName || 'Belum dipilih'}
+                  <div className={`mt-2 p-2 rounded-lg border text-xs ${
+                    isAntiBiotikDeclined
+                      ? 'bg-slate-100 border-slate-300'
+                      : !currentAntiBiotikItem
+                      ? 'bg-rose-50 border-rose-300 ring-1 ring-rose-200'
+                      : 'bg-white border-sky-200'
+                  }`}>
+                    <div className={`text-[10px] font-bold uppercase ${
+                      isAntiBiotikDeclined ? 'text-slate-500' : !currentAntiBiotikItem ? 'text-rose-600' : 'text-sky-600'
+                    }`}>
+                      {isAntiBiotikDeclined ? 'Status Obat:' : !currentAntiBiotikItem ? 'Wajib Dipilih:' : 'Terpilih untuk Pasien:'}
                     </div>
+                    <div className={`font-bold truncate ${
+                      isAntiBiotikDeclined ? 'text-slate-700' : !currentAntiBiotikItem ? 'text-rose-700' : 'text-slate-900'
+                    }`}>
+                      {isAntiBiotikDeclined ? 'Tidak Mendapatkan Obat' : currentAntiBiotikItem?.productName || 'Belum dipilih'}
+                    </div>
+                    {isAntiBiotikDeclined && (
+                      <div className="text-[10px] text-slate-500 mt-0.5">Stok tidak dikurangi</div>
+                    )}
                     {currentAntiBiotikItem && (
                       <div className="text-[10px] text-slate-500 flex items-center gap-1.5 mt-0.5">
                         <span className="bg-sky-50 text-sky-800 px-1.5 py-0.2 rounded font-semibold border border-sky-100">
@@ -768,11 +878,16 @@ export const TransactionItemManager: React.FC<TransactionItemManagerProps> = ({
                   <select
                     id="select-anti-biotik"
                     disabled={isReadOnly || isUpdatingSelection}
-                    value={currentAntiBiotikItem?.productId || ''}
+                    value={isAntiBiotikDeclined ? -1 : currentAntiBiotikItem?.productId || ''}
                     onChange={(e) => handleSelectDrug('ANTI_BIOTIK', Number(e.target.value))}
-                    className="w-full px-2.5 py-1.5 bg-white border border-sky-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-sky-400 cursor-pointer disabled:opacity-60"
+                    className={`w-full px-2.5 py-1.5 bg-white border rounded-lg text-xs font-bold text-slate-800 focus:ring-2 cursor-pointer disabled:opacity-60 ${
+                      !currentAntiBiotikItem && !isAntiBiotikDeclined
+                        ? 'border-rose-400 focus:ring-rose-300'
+                        : 'border-sky-300 focus:ring-sky-400'
+                    }`}
                   >
-                    <option value="" disabled>-- Pilih Obat Antibiotik --</option>
+                    <option value="" disabled>-- Wajib Pilih Obat Antibiotik --</option>
+                    <option value={-1}>Tidak Mendapatkan Obat (Tidak Diberikan)</option>
                     {antiBiotikProducts
                       .filter((p) => {
                         if (antiBiotikTypeFilter === 'ALL') return true;

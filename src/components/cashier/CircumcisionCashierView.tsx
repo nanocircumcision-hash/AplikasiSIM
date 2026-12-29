@@ -3,7 +3,7 @@ import { useClinic } from '../../context/ClinicContext';
 import { 
   Receipt, DollarSign, Search, Filter, CreditCard, 
   CheckCircle2, AlertCircle, Clock, X, ShieldAlert, ArrowDownRight, Sparkles, ExternalLink, Printer, Lock, Edit3,
-  Calendar, ChevronDown, ChevronRight, Layers, List
+  Calendar, ChevronDown, ChevronRight, Layers, List, ShoppingBag
 } from 'lucide-react';
 import { Invoice, TransactionItem } from '../../types';
 import { NanoMasterLogo, PrintReceiptIcon, PrintInvoiceIcon } from '../common/PrintIcons';
@@ -11,6 +11,7 @@ import { printElementById, openElementInNewTab } from '../../utils/universalPrin
 import { hasMenuPermission } from '../../utils/permissionUtils';
 import { getLocalTodayDate, getDayDiff } from '../../utils/dateTimeHelper';
 import { DpReceiptPrintModal, DpReceiptData } from './DpReceiptPrintModal';
+import { StandaloneProductSaleModal } from '../products/StandaloneProductSaleModal';
 
 interface CircumcisionCashierViewProps {
   initialInvoiceId?: number | null;
@@ -50,6 +51,7 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
   const [editTargetPaymentId, setEditTargetPaymentId] = useState<'ALL' | number>('ALL');
   const [editPaymentMethodValue, setEditPaymentMethodValue] = useState<'TRANSFER' | 'QRIS' | 'CASH'>('TRANSFER');
   const [isUpdatingPaymentMethod, setIsUpdatingPaymentMethod] = useState(false);
+  const [isRetailSaleModalOpen, setIsRetailSaleModalOpen] = useState(false);
 
   // Auto-focus and open invoice if navigated from procedure room
   useEffect(() => {
@@ -578,6 +580,15 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
             Pengelolaan invoice otomatis, pelunasan sisa biaya tindakan, dan pencatatan kas riil klinik.
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => setIsRetailSaleModalOpen(true)}
+          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer flex items-center gap-2 shrink-0 self-start sm:self-auto"
+          title="Penjualan obat, spray, celana sunat, atau alkes di luar tindakan"
+        >
+          <ShoppingBag className="w-4 h-4" />
+          <span>Beli Obat / Alkes</span>
+        </button>
       </div>
 
       {/* Direct Arrival from Procedure Room Banner */}
@@ -810,20 +821,47 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
         </div>
       </div>
 
+      {/* Color Coding Legend for Cashier Clarity */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-[11px] font-semibold text-slate-600">
+        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Penanda Warna:</span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3.5 h-3.5 rounded bg-amber-200 border-l-4 border-l-rose-500 border border-amber-300 inline-block" />
+          <span className="text-amber-950 font-bold">UNPAID (Belum Bayar)</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3.5 h-3.5 rounded bg-yellow-100 border-l-4 border-l-amber-500 border border-yellow-300 inline-block" />
+          <span className="text-yellow-950 font-bold">PARTIAL (Baru DP / Belum Lunas)</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3.5 h-3.5 rounded bg-white border-l-4 border-l-emerald-500 border border-slate-200 inline-block" />
+          <span className="text-emerald-800 font-bold">PAID (Lunas / Terkunci)</span>
+        </span>
+        <span className="text-[10.5px] text-amber-800 font-semibold sm:ml-auto">
+          ⚠ Pastikan klik <strong>Pelunasan</strong> pada baris kuning sebelum mencetak Invoice A4.
+        </span>
+      </div>
+
       {/* Invoice List: Grouped by Day/Date or Flat Table */}
       {(() => {
         const renderInvoiceRow = (inv: Invoice, idx: number, showDateSub: boolean) => {
           const isTodayInvoice = getInvoiceDateKey(inv) === todayStr;
           const isCancelledOrVoid = isExcludedFromTotals(inv);
+          const isUnpaid = !isCancelledOrVoid && inv.status === 'UNPAID';
+          const isPartial = !isCancelledOrVoid && inv.status === 'PARTIAL';
+          const isPaid = !isCancelledOrVoid && inv.status === 'PAID';
           return (
             <tr
               key={`cashier-inv-${inv.id}-${idx}`}
-              className={`transition-colors ${
+              className={`transition-colors border-l-4 ${
                 isCancelledOrVoid
-                  ? 'bg-slate-50/60 opacity-70 hover:opacity-100'
-                  : isTodayInvoice && !showDateSub
-                  ? 'bg-sky-50/35 hover:bg-sky-50/70'
-                  : 'hover:bg-slate-50/80'
+                  ? 'border-l-slate-300 bg-slate-50/70 opacity-65 hover:opacity-100'
+                  : isUnpaid
+                  ? 'border-l-rose-500 bg-amber-100/90 hover:bg-amber-200/75'
+                  : isPartial
+                  ? 'border-l-amber-500 bg-yellow-50 hover:bg-yellow-100/90'
+                  : isPaid
+                  ? 'border-l-emerald-500 bg-white hover:bg-emerald-50/40'
+                  : 'border-l-transparent hover:bg-slate-50/80'
               }`}
             >
               <td className="py-3.5 px-4">
@@ -903,12 +941,17 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
               <td className="py-3.5 px-4">
                 <span className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
                   inv.status === 'PAID' ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' :
-                  inv.status === 'PARTIAL' ? 'bg-amber-100 text-amber-800 border border-amber-200' :
-                  inv.status === 'UNPAID' ? 'bg-rose-100 text-rose-800 border border-rose-200' :
+                  inv.status === 'PARTIAL' ? 'bg-amber-200 text-amber-950 border border-amber-400' :
+                  inv.status === 'UNPAID' ? 'bg-rose-600 text-white border border-rose-700' :
                   'bg-slate-100 text-slate-700'
                 }`}>
                   {inv.status}
                 </span>
+                {(isUnpaid || isPartial) && (
+                  <div className="text-[9.5px] font-black text-amber-900 uppercase tracking-tight mt-1">
+                    Perlu Pelunasan
+                  </div>
+                )}
               </td>
               <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
                 {inv.status !== 'PAID' && !isCancelledOrVoid && (
@@ -1957,6 +2000,11 @@ export const CircumcisionCashierView: React.FC<CircumcisionCashierViewProps> = (
           </div>
         </div>
       )}
+
+      <StandaloneProductSaleModal
+        isOpen={isRetailSaleModalOpen}
+        onClose={() => setIsRetailSaleModalOpen(false)}
+      />
     </div>
   );
 };

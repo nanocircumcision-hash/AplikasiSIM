@@ -4216,6 +4216,462 @@ app.get('/api/stock-movements', async (req, res) => {
   }
 });
 
+// ============================================================
+// STANDALONE / RETAIL PRODUCT SALES (Pembelian Obat / Alkes di Luar Tindakan)
+// ============================================================
+let retailTablesInitialized = false;
+async function ensureRetailSalesTables() {
+  if (retailTablesInitialized) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS "retail_product_sales" (
+      "id" serial PRIMARY KEY NOT NULL,
+      "sale_number" text NOT NULL UNIQUE,
+      "sale_date" text NOT NULL,
+      "sale_time" text NOT NULL,
+      "buyer_type" text NOT NULL DEFAULT 'WALK_IN',
+      "patient_id" integer,
+      "patient_rm" text,
+      "buyer_name" text NOT NULL,
+      "buyer_phone" text,
+      "subtotal" integer NOT NULL DEFAULT 0,
+      "discount" integer NOT NULL DEFAULT 0,
+      "total_amount" integer NOT NULL DEFAULT 0,
+      "payment_method" text NOT NULL DEFAULT 'CASH',
+      "status" text NOT NULL DEFAULT 'PAID',
+      "branch_code" text DEFAULT 'PUSAT',
+      "notes" text,
+      "sold_by" text DEFAULT 'Staff Kasir',
+      "void_reason" text,
+      "voided_at" timestamp,
+      "voided_by" text,
+      "created_at" timestamp DEFAULT now()
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS "retail_product_sale_items" (
+      "id" serial PRIMARY KEY NOT NULL,
+      "sale_id" integer NOT NULL REFERENCES "retail_product_sales"("id") ON DELETE CASCADE,
+      "product_id" integer NOT NULL,
+      "product_sku" text NOT NULL,
+      "product_name" text NOT NULL,
+      "category" text NOT NULL,
+      "quantity" integer NOT NULL DEFAULT 1,
+      "cost_price_snapshot" integer NOT NULL DEFAULT 0,
+      "sell_price_snapshot" integer NOT NULL DEFAULT 0,
+      "total_amount" integer NOT NULL DEFAULT 0,
+      "created_at" timestamp DEFAULT now()
+    );
+  `);
+  retailTablesInitialized = true;
+}
+
+async function generateRetailSaleNumber(saleDate: string, client?: any): Promise<string> {
+  const cleanDate = (saleDate || new Date().toISOString().split('T')[0]).replace(/-/g, '');
+  const prefix = `POS-${cleanDate}-`;
+  const runner = client || pool;
+  const res = await runner.query(
+    `SELECT sale_number FROM retail_product_sales WHERE sale_number LIKE $1`,
+    [`${prefix}%`]
+  );
+  let maxSeq = 0;
+  for (const row of res.rows || []) {
+    const suffix = String(row.sale_number || '').replace(prefix, '');
+    const num = parseInt(suffix, 10);
+    if (!isNaN(num) && num > maxSeq) maxSeq = num;
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+}
+
+app.get('/api/retail-sales', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    await ensureRetailSalesTables();
+    const branchFilter = getBranchFilter(req);
+    const salesQuery = branchFilter && branchFilter !== 'ALL'
+      ? await pool.query(
+          `SELECT * FROM retail_product_sales WHERE branch_code = $1 ORDER BY id DESC LIMIT 200`,
+          [branchFilter]
+        )
+      : await pool.query(
+          `SELECT * FROM retail_product_sales ORDER BY id DESC LIMIT 200`
+        );
+
+    const saleRows = salesQuery.rows || [];
+    if (saleRows.length === 0) return res.json([]);
+
+    const saleIds = saleRows.map((r: any) => Number(r.id));
+    const itemsQuery = await pool.query(
+      `SELECT * FROM retail_product_sale_items WHERE sale_id = ANY($1::int[]) ORDER BY id ASC`,
+      [saleIds]
+    );
+    const itemsBySale = new Map<number, any[]>();
+    for (const it of itemsQuery.rows || []) {
+      const sid = Number(it.sale_id);
+      if (!itemsBySale.has(sid)) itemsBySale.set(sid, []);
+      itemsBySale.get(sid)!.push({
+        id: it.id,
+        saleId: sid,
+        productId: it.product_id,
+        productSku: it.product_sku,
+        productName: it.product_name,
+        category: it.category,
+        quantity: it.quantity,
+        costPriceSnapshot: it.cost_price_snapshot,
+        sellPriceSnapshot: it.sell_price_snapshot,
+        totalAmount: it.total_amount,
+      });
+    }
+
+    const payload = saleRows.map((r: any) => ({
+      id: r.id,
+      saleNumber: r.sale_number,
+      saleDate: r.sale_date,
+      saleTime: r.sale_time,
+      buyerType: r.buyer_type,
+      patientId: r.patient_id,
+      patientRm: r.patient_rm,
+      buyerName: r.buyer_name,
+      buyerPhone: r.buyer_phone || '',
+      subtotal: Number(r.subtotal || 0),
+      discount: Number(r.discount || 0),
+      totalAmount: Number(r.total_amount || 0),
+      paymentMethod: r.payment_method || 'CASH',
+      status: r.status || 'PAID',
+      branchCode: r.branch_code || 'PUSAT',
+      notes: r.notes || '',
+      soldBy: r.sold_by || 'Staff Kasir',
+      voidReason: r.void_reason || null,
+      voidedAt: r.voided_at || null,
+      voidedBy: r.voided_by || null,
+      createdAt: r.created_at,
+      items: itemsBySale.get(Number(r.id)) || [],
+    }));
+
+    res.json(payload);
+  } catch (err: any) {
+    console.error('Fetch retail sales error:', err);
+    res.status(500).json({ error: 'Gagal memuat riwayat pembelian obat / alkes: ' + formatDbError(err) });
+  }
+});
+
+app.post('/api/retail-sales', requireAuth, async (req: AuthRequest, res) => {
+  await ensureRetailSalesTables();
+  const {
+    buyerType,
+    patientId,
+    buyerName,
+    buyerPhone,
+    paymentMethod,
+    discount,
+    notes,
+    items,
+    branchCode,
+    saleDate,
+  } = req.body || {};
+
+  const cleanBuyerName = String(buyerName || '').trim();
+  if (!cleanBuyerName) {
+    return res.status(400).json({ error: 'Nama pembeli / pasien wajib diisi.' });
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'Pilih minimal 1 produk obat / celana / alkes.' });
+  }
+
+  const normalizedPayMethod = ['CASH', 'TRANSFER', 'QRIS'].includes(String(paymentMethod || '').toUpperCase())
+    ? String(paymentMethod).toUpperCase()
+    : 'CASH';
+  const normalizedBuyerType = buyerType === 'EXISTING_PATIENT' ? 'EXISTING_PATIENT' : 'WALK_IN';
+  const targetBranch = resolveTargetBranch(req, branchCode || getBranchFilter(req) || 'PUSAT');
+  const nowWib = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const nowTimeWib = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jakarta',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date());
+  const resolvedDate = String(saleDate || nowWib).trim() || nowWib;
+  const resolvedTime = nowTimeWib;
+  const soldBy = req.user?.name || req.user?.email || 'Staff Kasir';
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    let resolvedPatientId: number | null = null;
+    let resolvedPatientRm: string | null = null;
+    if (normalizedBuyerType === 'EXISTING_PATIENT' && patientId) {
+      const ptRes = await client.query(`SELECT id, rm_number FROM patients WHERE id = $1 LIMIT 1`, [Number(patientId)]);
+      if (ptRes.rows.length > 0) {
+        resolvedPatientId = ptRes.rows[0].id;
+        resolvedPatientRm = ptRes.rows[0].rm_number;
+      }
+    }
+
+    const preparedItems: Array<{
+      productId: number;
+      sku: string;
+      name: string;
+      category: string;
+      qty: number;
+      costPrice: number;
+      sellPrice: number;
+      lineTotal: number;
+      prevStock: number;
+      newStock: number;
+    }> = [];
+
+    let subtotal = 0;
+    for (const rawItem of items) {
+      const pid = Number(rawItem?.productId);
+      const qty = Math.floor(Number(rawItem?.quantity));
+      if (!pid || isNaN(pid) || qty <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Data produk atau jumlah barang tidak valid.' });
+      }
+
+      const prodRes = await client.query(
+        `SELECT id, sku, name, category, stock, cost_price, sell_price FROM products WHERE id = $1 FOR UPDATE`,
+        [pid]
+      );
+      if (prodRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: `Produk dengan ID ${pid} tidak ditemukan.` });
+      }
+      const prod = prodRes.rows[0];
+      const currentStock = Number(prod.stock || 0);
+      if (currentStock < qty) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          error: `Stok "${prod.name}" tidak mencukupi (tersisa ${currentStock}, diminta ${qty}).`,
+        });
+      }
+
+      const unitPrice = Number(prod.sell_price || 0);
+      const lineTotal = unitPrice * qty;
+      subtotal += lineTotal;
+      preparedItems.push({
+        productId: prod.id,
+        sku: prod.sku,
+        name: prod.name,
+        category: prod.category,
+        qty,
+        costPrice: Number(prod.cost_price || 0),
+        sellPrice: unitPrice,
+        lineTotal,
+        prevStock: currentStock,
+        newStock: currentStock - qty,
+      });
+    }
+
+    const cleanDiscount = Math.max(0, Math.min(subtotal, Math.round(Number(discount || 0))));
+    const totalAmount = Math.max(0, subtotal - cleanDiscount);
+    const saleNumber = await generateRetailSaleNumber(resolvedDate, client);
+
+    const insertedSaleRes = await client.query(
+      `INSERT INTO retail_product_sales (
+        sale_number, sale_date, sale_time, buyer_type, patient_id, patient_rm,
+        buyer_name, buyer_phone, subtotal, discount, total_amount,
+        payment_method, status, branch_code, notes, sold_by
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'PAID',$13,$14,$15)
+      RETURNING *`,
+      [
+        saleNumber,
+        resolvedDate,
+        resolvedTime,
+        normalizedBuyerType,
+        resolvedPatientId,
+        resolvedPatientRm,
+        cleanBuyerName,
+        String(buyerPhone || '').trim(),
+        subtotal,
+        cleanDiscount,
+        totalAmount,
+        normalizedPayMethod,
+        targetBranch,
+        String(notes || '').trim(),
+        soldBy,
+      ]
+    );
+    const createdSale = insertedSaleRes.rows[0];
+
+    const createdItems: any[] = [];
+    for (const item of preparedItems) {
+      const insItem = await client.query(
+        `INSERT INTO retail_product_sale_items (
+          sale_id, product_id, product_sku, product_name, category,
+          quantity, cost_price_snapshot, sell_price_snapshot, total_amount
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        RETURNING *`,
+        [
+          createdSale.id,
+          item.productId,
+          item.sku,
+          item.name,
+          item.category,
+          item.qty,
+          item.costPrice,
+          item.sellPrice,
+          item.lineTotal,
+        ]
+      );
+      createdItems.push({
+        id: insItem.rows[0].id,
+        saleId: createdSale.id,
+        productId: item.productId,
+        productSku: item.sku,
+        productName: item.name,
+        category: item.category,
+        quantity: item.qty,
+        costPriceSnapshot: item.costPrice,
+        sellPriceSnapshot: item.sellPrice,
+        totalAmount: item.lineTotal,
+      });
+
+      await client.query(`UPDATE products SET stock = $1 WHERE id = $2`, [item.newStock, item.productId]);
+
+      const movNum = `STK-${resolvedDate.replace(/-/g, '')}-${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 90 + 10)}`;
+      await client.query(
+        `INSERT INTO stock_movements (
+          movement_number, product_id, movement_type, quantity,
+          previous_stock, current_stock, unit_cost, unit_price,
+          reference_type, reference_id, notes, performed_by
+        ) VALUES ($1,$2,'OUT',$3,$4,$5,$6,$7,'RETAIL_SALE',$8,$9,$10)`,
+        [
+          movNum,
+          item.productId,
+          -item.qty,
+          item.prevStock,
+          item.newStock,
+          item.costPrice,
+          item.sellPrice,
+          createdSale.id,
+          `Penjualan Obat/Alkes di Luar Tindakan (${saleNumber}) — ${cleanBuyerName}${resolvedPatientRm ? ` [${resolvedPatientRm}]` : ''}`,
+          soldBy,
+        ]
+      );
+    }
+
+    await client.query('COMMIT');
+    await recordAudit(
+      'CREATE',
+      'RETAIL_SALE',
+      saleNumber,
+      req.user?.email || soldBy,
+      `Pembelian obat/alkes di luar tindakan: ${cleanBuyerName} — Total Rp ${totalAmount.toLocaleString('id-ID')} (${normalizedPayMethod}) [${targetBranch}]`
+    );
+
+    res.json({
+      success: true,
+      message: `Transaksi ${saleNumber} berhasil disimpan & stok otomatis berkurang.`,
+      sale: {
+        id: createdSale.id,
+        saleNumber: createdSale.sale_number,
+        saleDate: createdSale.sale_date,
+        saleTime: createdSale.sale_time,
+        buyerType: createdSale.buyer_type,
+        patientId: createdSale.patient_id,
+        patientRm: createdSale.patient_rm,
+        buyerName: createdSale.buyer_name,
+        buyerPhone: createdSale.buyer_phone || '',
+        subtotal: Number(createdSale.subtotal || 0),
+        discount: Number(createdSale.discount || 0),
+        totalAmount: Number(createdSale.total_amount || 0),
+        paymentMethod: createdSale.payment_method,
+        status: createdSale.status,
+        branchCode: createdSale.branch_code,
+        notes: createdSale.notes || '',
+        soldBy: createdSale.sold_by,
+        createdAt: createdSale.created_at,
+        items: createdItems,
+      },
+    });
+  } catch (err: any) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Create retail sale error:', err);
+    res.status(500).json({ error: 'Gagal menyimpan pembelian obat / alkes: ' + formatDbError(err) });
+  } finally {
+    client.release();
+  }
+});
+
+app.post('/api/retail-sales/:id/void', requireAuth, async (req: AuthRequest, res) => {
+  await ensureRetailSalesTables();
+  const role = String(req.user?.role || '').toLowerCase();
+  if (role !== 'owner' && role !== 'admin' && role !== 'super_admin' && role !== 'superadmin') {
+    return res.status(403).json({ error: 'Hanya Owner / Admin yang berwenang membatalkan (VOID) transaksi ini.' });
+  }
+  const saleId = Number(req.params.id);
+  const reason = String(req.body?.reason || '').trim();
+  if (!saleId || isNaN(saleId)) return res.status(400).json({ error: 'ID transaksi tidak valid.' });
+  if (!reason) return res.status(400).json({ error: 'Alasan pembatalan (VOID) wajib diisi.' });
+
+  const actor = req.user?.name || req.user?.email || 'Admin';
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const saleRes = await client.query(`SELECT * FROM retail_product_sales WHERE id = $1 FOR UPDATE`, [saleId]);
+    if (saleRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
+    }
+    const sale = saleRes.rows[0];
+    if (sale.status === 'VOID') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Transaksi ini sudah dibatalkan (VOID).' });
+    }
+
+    await client.query(
+      `UPDATE retail_product_sales SET status = 'VOID', void_reason = $1, voided_at = now(), voided_by = $2 WHERE id = $3`,
+      [reason, actor, saleId]
+    );
+
+    const itemsRes = await client.query(`SELECT * FROM retail_product_sale_items WHERE sale_id = $1`, [saleId]);
+    const todayStr = new Date().toISOString().split('T')[0].replace(/-/g, '');
+    for (const it of itemsRes.rows || []) {
+      const prodRes = await client.query(`SELECT id, stock, cost_price, sell_price FROM products WHERE id = $1 FOR UPDATE`, [it.product_id]);
+      if (prodRes.rows.length > 0) {
+        const prev = Number(prodRes.rows[0].stock || 0);
+        const qty = Number(it.quantity || 0);
+        const nextStock = prev + qty;
+        await client.query(`UPDATE products SET stock = $1 WHERE id = $2`, [nextStock, it.product_id]);
+        const movNum = `STK-${todayStr}-${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 90 + 10)}`;
+        await client.query(
+          `INSERT INTO stock_movements (
+            movement_number, product_id, movement_type, quantity,
+            previous_stock, current_stock, unit_cost, unit_price,
+            reference_type, reference_id, notes, performed_by
+          ) VALUES ($1,$2,'IN',$3,$4,$5,$6,$7,'RETURN',$8,$9,$10)`,
+          [
+            movNum,
+            it.product_id,
+            qty,
+            prev,
+            nextStock,
+            Number(prodRes.rows[0].cost_price || 0),
+            Number(prodRes.rows[0].sell_price || 0),
+            saleId,
+            `Pengembalian stok VOID ${sale.sale_number}: ${reason}`,
+            actor,
+          ]
+        );
+      }
+    }
+
+    await client.query('COMMIT');
+    await recordAudit('VOID', 'RETAIL_SALE', sale.sale_number, req.user?.email || actor, `VOID transaksi obat/alkes (${reason})`);
+    res.json({ success: true, message: `Transaksi ${sale.sale_number} berhasil di-VOID & stok dikembalikan.` });
+  } catch (err: any) {
+    await client.query('ROLLBACK').catch(() => {});
+    res.status(500).json({ error: 'Gagal membatalkan transaksi: ' + formatDbError(err) });
+  } finally {
+    client.release();
+  }
+});
+
 // Inventory Summary Metrics
 app.get('/api/inventory/summary', async (req, res) => {
   try {
@@ -4379,9 +4835,23 @@ async function ensureIncludedItemsForBooking(bookingId: number) {
   const allProdForCheck = await db.select().from(products);
   const prodCheckMap = new Map(allProdForCheck.map(p => [p.id, p]));
 
-  const hasIncludedAntiNyeri = existingItems.some(i => i.itemType === 'INCLUDED' && (i.category === 'OBAT' || i.category === 'OBAT_ORAL') && ((i.notes && i.notes.includes('Anti Nyeri')) || parseProductMetadata(prodCheckMap.get(i.productId) || {}).drugClassification === 'ANTI_NYERI'));
-  const hasIncludedAntiBengkak = existingItems.some(i => i.itemType === 'INCLUDED' && (i.category === 'OBAT' || i.category === 'OBAT_ORAL') && ((i.notes && i.notes.includes('Anti Bengkak')) || parseProductMetadata(prodCheckMap.get(i.productId) || {}).drugClassification === 'ANTI_BENGKAK'));
-  const hasIncludedAntiBiotik = existingItems.some(i => i.itemType === 'INCLUDED' && (i.category === 'OBAT' || i.category === 'OBAT_ORAL') && ((i.notes && i.notes.includes('Antibiotik')) || parseProductMetadata(prodCheckMap.get(i.productId) || {}).drugClassification === 'ANTI_BIOTIK'));
+  let declinedDrugs: { antiNyeri?: boolean; antiBengkak?: boolean; antiBiotik?: boolean } = {};
+  if (procList[0]?.checklistData) {
+    try {
+      const parsedCl = typeof procList[0].checklistData === 'string'
+        ? JSON.parse(procList[0].checklistData)
+        : procList[0].checklistData;
+      if (parsedCl && typeof parsedCl === 'object' && parsedCl.declinedDrugs) {
+        declinedDrugs = parsedCl.declinedDrugs;
+      }
+    } catch {
+      declinedDrugs = {};
+    }
+  }
+
+  const hasIncludedAntiNyeri = Boolean(declinedDrugs.antiNyeri) || existingItems.some(i => i.itemType === 'INCLUDED' && (i.category === 'OBAT' || i.category === 'OBAT_ORAL') && ((i.notes && i.notes.includes('Anti Nyeri')) || parseProductMetadata(prodCheckMap.get(i.productId) || {}).drugClassification === 'ANTI_NYERI'));
+  const hasIncludedAntiBengkak = Boolean(declinedDrugs.antiBengkak) || existingItems.some(i => i.itemType === 'INCLUDED' && (i.category === 'OBAT' || i.category === 'OBAT_ORAL') && ((i.notes && i.notes.includes('Anti Bengkak')) || parseProductMetadata(prodCheckMap.get(i.productId) || {}).drugClassification === 'ANTI_BENGKAK'));
+  const hasIncludedAntiBiotik = Boolean(declinedDrugs.antiBiotik) || existingItems.some(i => i.itemType === 'INCLUDED' && (i.category === 'OBAT' || i.category === 'OBAT_ORAL') && ((i.notes && i.notes.includes('Antibiotik')) || parseProductMetadata(prodCheckMap.get(i.productId) || {}).drugClassification === 'ANTI_BIOTIK'));
 
   if (rules.length > 0) {
     for (const r of rules) {
@@ -4668,20 +5138,61 @@ app.post('/api/bookings/:id/package-selection', requireAuth, async (req: AuthReq
     let newAntiBengkakId = currentAntiBengkakId;
     let newAntiBiotikId = currentAntiBiotikId;
 
+    const nextDeclinedDrugs: { antiNyeri?: boolean; antiBengkak?: boolean; antiBiotik?: boolean } = {};
+    if (lockStatus.procedure?.checklistData) {
+      try {
+        const parsedCl = typeof lockStatus.procedure.checklistData === 'string'
+          ? JSON.parse(lockStatus.procedure.checklistData)
+          : lockStatus.procedure.checklistData;
+        if (parsedCl && typeof parsedCl === 'object' && parsedCl.declinedDrugs) {
+          Object.assign(nextDeclinedDrugs, parsedCl.declinedDrugs);
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+
     if (obatSelection && typeof obatSelection === 'object') {
       shouldUpdateObat = true;
-      if (obatSelection.antiNyeriId !== undefined && obatSelection.antiNyeriId !== null) newAntiNyeriId = Number(obatSelection.antiNyeriId) || null;
-      if (obatSelection.antiBengkakId !== undefined && obatSelection.antiBengkakId !== null) newAntiBengkakId = Number(obatSelection.antiBengkakId) || null;
-      if (obatSelection.antiBiotikId !== undefined && obatSelection.antiBiotikId !== null) newAntiBiotikId = Number(obatSelection.antiBiotikId) || null;
+      if (obatSelection.antiNyeriId !== undefined && obatSelection.antiNyeriId !== null) {
+        const v = Number(obatSelection.antiNyeriId);
+        if (v === -1) {
+          newAntiNyeriId = null;
+          nextDeclinedDrugs.antiNyeri = true;
+        } else if (v > 0) {
+          newAntiNyeriId = v;
+          nextDeclinedDrugs.antiNyeri = false;
+        }
+      }
+      if (obatSelection.antiBengkakId !== undefined && obatSelection.antiBengkakId !== null) {
+        const v = Number(obatSelection.antiBengkakId);
+        if (v === -1) {
+          newAntiBengkakId = null;
+          nextDeclinedDrugs.antiBengkak = true;
+        } else if (v > 0) {
+          newAntiBengkakId = v;
+          nextDeclinedDrugs.antiBengkak = false;
+        }
+      }
+      if (obatSelection.antiBiotikId !== undefined && obatSelection.antiBiotikId !== null) {
+        const v = Number(obatSelection.antiBiotikId);
+        if (v === -1) {
+          newAntiBiotikId = null;
+          nextDeclinedDrugs.antiBiotik = true;
+        } else if (v > 0) {
+          newAntiBiotikId = v;
+          nextDeclinedDrugs.antiBiotik = false;
+        }
+      }
     } else if (Array.isArray(obatProductIds) && obatProductIds.length > 0) {
       shouldUpdateObat = true;
       for (const pid of obatProductIds.map(Number)) {
         const prod = prodLookup.get(pid);
         if (prod) {
           const cls = parseProductMetadata(prod).drugClassification;
-          if (cls === 'ANTI_NYERI') newAntiNyeriId = pid;
-          else if (cls === 'ANTI_BENGKAK') newAntiBengkakId = pid;
-          else if (cls === 'ANTI_BIOTIK') newAntiBiotikId = pid;
+          if (cls === 'ANTI_NYERI') { newAntiNyeriId = pid; nextDeclinedDrugs.antiNyeri = false; }
+          else if (cls === 'ANTI_BENGKAK') { newAntiBengkakId = pid; nextDeclinedDrugs.antiBengkak = false; }
+          else if (cls === 'ANTI_BIOTIK') { newAntiBiotikId = pid; nextDeclinedDrugs.antiBiotik = false; }
         }
       }
     } else if (obatProductId) {
@@ -4690,14 +5201,32 @@ app.post('/api/bookings/:id/package-selection', requireAuth, async (req: AuthReq
       const prod = prodLookup.get(pid);
       if (prod) {
         const cls = parseProductMetadata(prod).drugClassification;
-        if (cls === 'ANTI_NYERI') newAntiNyeriId = pid;
-        else if (cls === 'ANTI_BENGKAK') newAntiBengkakId = pid;
-        else if (cls === 'ANTI_BIOTIK') newAntiBiotikId = pid;
-        else newAntiNyeriId = pid;
+        if (cls === 'ANTI_NYERI') { newAntiNyeriId = pid; nextDeclinedDrugs.antiNyeri = false; }
+        else if (cls === 'ANTI_BENGKAK') { newAntiBengkakId = pid; nextDeclinedDrugs.antiBengkak = false; }
+        else if (cls === 'ANTI_BIOTIK') { newAntiBiotikId = pid; nextDeclinedDrugs.antiBiotik = false; }
+        else { newAntiNyeriId = pid; nextDeclinedDrugs.antiNyeri = false; }
       }
     }
 
     if (shouldUpdateObat) {
+      // Persist declinedDrugs flags in procedure checklistData so ensureIncludedItemsForBooking respects them
+      if (lockStatus.procedure?.id) {
+        let baseChecklist: Record<string, any> = {};
+        if (lockStatus.procedure.checklistData) {
+          try {
+            baseChecklist = typeof lockStatus.procedure.checklistData === 'string'
+              ? JSON.parse(lockStatus.procedure.checklistData)
+              : { ...(lockStatus.procedure.checklistData as any) };
+          } catch {
+            baseChecklist = {};
+          }
+        }
+        baseChecklist.declinedDrugs = nextDeclinedDrugs;
+        await db.update(circumcisionProcedures)
+          .set({ checklistData: JSON.stringify(baseChecklist) })
+          .where(eq(circumcisionProcedures.id, lockStatus.procedure.id));
+      }
+
       // Delete old un-deducted INCLUDED obat items
       for (const item of existing) {
         if (item.itemType === 'INCLUDED' && (item.category === 'OBAT' || item.category === 'OBAT_ORAL') && !item.isStockDeducted) {
@@ -4705,7 +5234,8 @@ app.post('/api/bookings/:id/package-selection', requireAuth, async (req: AuthReq
         }
       }
 
-      const idsToInsert = [newAntiNyeriId, newAntiBengkakId, newAntiBiotikId].filter(Boolean) as number[];
+      const idsToInsert = [newAntiNyeriId, newAntiBengkakId, newAntiBiotikId]
+        .filter((id): id is number => typeof id === 'number' && id > 0);
       for (const oid of idsToInsert) {
         const prod = prodLookup.get(oid) || (await db.select().from(products).where(eq(products.id, oid)))[0];
         if (prod) {
@@ -8757,7 +9287,7 @@ app.put('/api/procedures/:id', requireAuth, async (req: AuthRequest, res) => {
     const {
       methodType, anesthesiaType, preCondition, procedureNotes, postCondition,
       careInstructions, controlDate, additionalNotes, checklistData, status,
-      assistantStaffId, assistantStaffIds
+      assistantStaffId, assistantStaffIds, noAssistant
     } = req.body;
 
     let targetAssistantIds: number[] = [];
@@ -8767,12 +9297,16 @@ app.put('/api/procedures/:id', requireAuth, async (req: AuthRequest, res) => {
       targetAssistantIds = [Number(assistantStaffId)];
     }
 
-    let assistantName = undefined;
+    const isExplicitNoAssistant = Boolean(noAssistant && targetAssistantIds.length === 0);
+
+    let assistantName: string | undefined = undefined;
     if (targetAssistantIds.length > 0) {
       const emps = await db.select().from(employees).where(inArray(employees.id, targetAssistantIds));
       if (emps.length > 0) {
         assistantName = targetAssistantIds.map(id => emps.find(e => e.id === id)?.name).filter(Boolean).join(', ');
       }
+    } else if (isExplicitNoAssistant) {
+      assistantName = 'Tidak Ada Asisten';
     }
 
     await db.update(circumcisionProcedures)
@@ -8787,7 +9321,7 @@ app.put('/api/procedures/:id', requireAuth, async (req: AuthRequest, res) => {
         additionalNotes,
         checklistData: typeof checklistData === 'object' ? JSON.stringify(checklistData) : checklistData,
         status: status || 'IN_PROGRESS',
-        assistantStaffId: targetAssistantIds[0] || undefined,
+        assistantStaffId: isExplicitNoAssistant ? null : (targetAssistantIds[0] || undefined),
         assistantStaffName: assistantName,
       })
       .where(eq(circumcisionProcedures.id, procedureId));
@@ -8829,31 +9363,40 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
     const docList = await db.select().from(doctors).where(eq(doctors.id, proc.doctorId));
     const doctor = docList[0];
 
-    // Find Assistant Employee(s) - Supports multiple assistants
+    let parsedIncomingChecklist: Record<string, any> = {};
+    if (checklistData) {
+      try {
+        parsedIncomingChecklist = typeof checklistData === 'string' ? JSON.parse(checklistData) : checklistData;
+      } catch {
+        parsedIncomingChecklist = {};
+      }
+    }
+    const isExplicitNoAssistant = Boolean((req.body as any).noAssistant || parsedIncomingChecklist.noAssistant);
+
+    // Find Assistant Employee(s) - Supports multiple assistants or explicit "Tidak Ada Asisten"
     let targetAssistantIds: number[] = [];
     if (Array.isArray(assistantStaffIds) && assistantStaffIds.length > 0) {
       targetAssistantIds = assistantStaffIds.map(Number).filter(n => !isNaN(n) && n > 0);
     } else if (assistantStaffId) {
       targetAssistantIds = [Number(assistantStaffId)];
-    } else if (proc.assistantStaffId) {
+    } else if (!isExplicitNoAssistant && proc.assistantStaffId) {
       targetAssistantIds = [proc.assistantStaffId];
+    }
+
+    if (targetAssistantIds.length === 0 && !isExplicitNoAssistant) {
+      return res.status(400).json({
+        error: 'Wajib memilih minimal 1 Petugas Asisten Tindakan atau opsi "Tidak Ada Asisten" sebelum menyelesaikan tindakan.',
+      });
     }
 
     let assistantEmps: any[] = [];
     if (targetAssistantIds.length > 0) {
       assistantEmps = await db.select().from(employees).where(inArray(employees.id, targetAssistantIds));
-    } else {
-      // Find first active nurse if none assigned
-      const activeNurses = await db.select().from(employees).where(eq(employees.isActive, true)).limit(1);
-      if (activeNurses.length > 0) {
-        assistantEmps = activeNurses;
-        targetAssistantIds = [activeNurses[0].id];
-      }
     }
 
     const assistantNames = targetAssistantIds.length > 0
       ? targetAssistantIds.map(id => assistantEmps.find(e => e.id === id)?.name).filter(Boolean).join(', ')
-      : (proc.assistantStaffName || 'Asisten Medis');
+      : 'Tidak Ada Asisten';
     const primaryAssistantId = targetAssistantIds[0] || null;
 
     // 1. Mark procedure & booking as COMPLETED with SNAPSHOTS & saved clinical notes

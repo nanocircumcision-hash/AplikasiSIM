@@ -4,7 +4,7 @@ import {
   Users, Search, Plus, Filter, Phone, MapPin, Heart, ShieldAlert,
   Baby, Calendar, UserPlus, CheckCircle, ChevronRight, Sparkles, X,
   Archive, RotateCcw, Trash2, Eye, ClipboardPaste, FileText, Wand2,
-  Clock, Stethoscope, UserCheck, CheckCircle2, Edit3, Save, AlertCircle, DollarSign, Printer, Lock, Award, XCircle, ShieldCheck
+  Clock, Stethoscope, UserCheck, CheckCircle2, Edit3, Save, AlertCircle, DollarSign, Printer, Lock, Award, XCircle, ShieldCheck, ShoppingBag
 } from 'lucide-react';
 import { CircumcisionPatient, CircumcisionBooking } from '../../types';
 import { calculateAge, getPatientAgeDisplay } from '../../utils/ageHelper';
@@ -14,6 +14,7 @@ import { CertificatePrintModal, CertificatePrintData } from '../bookings/Certifi
 import { TimePicker24h } from '../common/TimePicker24h';
 import { getLocalTodayDate } from '../../utils/dateTimeHelper';
 import { canEditCompletedPatient } from '../../utils/permissionUtils';
+import { StandaloneProductSaleModal } from '../products/StandaloneProductSaleModal';
 
 const EXAMPLE_WA_TEXT = `*Silakan diisi form pendaftaran di bawah ini Ayah Bunda :SUNAT NANO*
 
@@ -62,6 +63,7 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
   const [actionStatusFilter, setActionStatusFilter] = useState<'ALL' | 'UNCOMPLETED' | 'OVERDUE' | 'COMPLETED' | 'CANCELLED'>('ALL');
   const [showArchived, setShowArchived] = useState(false);
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
+  const [isRetailSaleModalOpen, setIsRetailSaleModalOpen] = useState(false);
   const [dpReceiptPreview, setDpReceiptPreview] = useState<DpReceiptData | null>(null);
   const [certificatePreview, setCertificatePreview] = useState<CertificatePrintData | null>(null);
 
@@ -990,13 +992,24 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
             Pengelolaan identitas anak, nomor rekam medis (RM) terpusat, dan riwayat keluarga.
           </p>
         </div>
-        <button
-          onClick={() => setIsRegisterModalOpen(true)}
-          className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer flex items-center gap-2 shrink-0"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>+ Pasien Baru</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsRetailSaleModalOpen(true)}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer flex items-center gap-2 shrink-0"
+            title="Penjualan obat, spray, celana sunat, atau alkes di luar tindakan"
+          >
+            <ShoppingBag className="w-4 h-4" />
+            <span>Beli Obat / Alkes</span>
+          </button>
+          <button
+            onClick={() => setIsRegisterModalOpen(true)}
+            className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-xs transition-all cursor-pointer flex items-center gap-2 shrink-0"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>+ Pasien Baru</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
@@ -3612,6 +3625,11 @@ export const CircumcisionPatientList: React.FC<CircumcisionPatientListProps> = (
           </div>
         </div>
       )}
+
+      <StandaloneProductSaleModal
+        isOpen={isRetailSaleModalOpen}
+        onClose={() => setIsRetailSaleModalOpen(false)}
+      />
     </div>
   );
 };

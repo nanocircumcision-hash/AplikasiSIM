@@ -295,6 +295,12 @@ export interface ProcedureChecklist {
   careGiven: boolean;
   controlScheduled: boolean;
   assistantStaffIds?: number[];
+  noAssistant?: boolean;
+  declinedDrugs?: {
+    antiNyeri?: boolean;
+    antiBengkak?: boolean;
+    antiBiotik?: boolean;
+  };
 }
 
 export interface CircumcisionProcedure {

@@ -74,6 +74,13 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
   }, [circumcisionMethods, packages]);
   const [selectedProc, setSelectedProc] = useState<CircumcisionProcedure | null>(procedures[0] || null);
   const [selectedAssistantStaffIds, setSelectedAssistantStaffIds] = useState<number[]>([]);
+  const [noAssistantSelected, setNoAssistantSelected] = useState(false);
+  const [medicationStatus, setMedicationStatus] = useState({
+    antiNyeriReady: true,
+    antiBengkakReady: true,
+    antiBiotikReady: true,
+    loading: false,
+  });
   const [isCertificateModalOpen, setIsCertificateModalOpen] = useState(false);
   const [isConsentModalOpen, setIsConsentModalOpen] = useState(false);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
@@ -425,6 +432,13 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
       if (matched.length > 0) initialAssistantIds = matched;
     }
     setSelectedAssistantStaffIds(initialAssistantIds);
+    setNoAssistantSelected(
+      Boolean(
+        parsedChecklist.noAssistant ||
+          (initialAssistantIds.length === 0 &&
+            (proc.assistantStaffName || '').toLowerCase().includes('tidak ada asisten'))
+      )
+    );
 
     setFormData({
       methodType: proc.methodType || 'Metode Glans Pro Bipolar Pensealer',
@@ -457,6 +471,7 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
       const updatedChecklist = {
         ...checklist,
         assistantStaffIds: selectedAssistantStaffIds,
+        noAssistant: noAssistantSelected && selectedAssistantStaffIds.length === 0,
       };
       await updateProcedure(selectedProc.id, {
         ...formData,
@@ -464,7 +479,8 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
         checklistData: updatedChecklist,
         assistantStaffId: selectedAssistantStaffIds[0] || undefined,
         assistantStaffIds: selectedAssistantStaffIds,
-      });
+        noAssistant: noAssistantSelected && selectedAssistantStaffIds.length === 0,
+      } as any);
       showToast('Prosedur tindakan dimulai (IN PROGRESS)', 'success');
       await refreshAllData();
     } catch (err: any) {
@@ -481,14 +497,16 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
       const updatedChecklist = {
         ...checklist,
         assistantStaffIds: selectedAssistantStaffIds,
+        noAssistant: noAssistantSelected && selectedAssistantStaffIds.length === 0,
       };
       await updateProcedure(selectedProc.id, {
         ...formData,
         assistantStaffId: selectedAssistantStaffIds[0] || undefined,
         assistantStaffIds: selectedAssistantStaffIds,
+        noAssistant: noAssistantSelected && selectedAssistantStaffIds.length === 0,
         checklistData: updatedChecklist,
         status: selectedProc.status === 'WAITING' ? 'IN_PROGRESS' : selectedProc.status,
-      });
+      } as any);
       showToast('Draf catatan medis & asisten berhasil disimpan', 'success');
     } catch (err: any) {
       showToast('Gagal menyimpan catatan: ' + (err.message || String(err)), 'error');
@@ -497,15 +515,49 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
     }
   };
 
+  const isAssistantReady = selectedAssistantStaffIds.length > 0 || noAssistantSelected;
+  const areAllMedicationsReady =
+    medicationStatus.antiNyeriReady && medicationStatus.antiBengkakReady && medicationStatus.antiBiotikReady;
+
+  const validateBeforeComplete = () => {
+    if (!isAssistantReady) {
+      showToast(
+        'Wajib pilih minimal 1 Petugas Asisten Tindakan atau pilih "Tidak Ada Asisten" sebelum menyelesaikan tindakan!',
+        'error'
+      );
+      document.getElementById('assistant-section-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return false;
+    }
+    if (!areAllMedicationsReady) {
+      const missing: string[] = [];
+      if (!medicationStatus.antiNyeriReady) missing.push('Anti Nyeri');
+      if (!medicationStatus.antiBengkakReady) missing.push('Anti Bengkak');
+      if (!medicationStatus.antiBiotikReady) missing.push('Antibiotik');
+      showToast(
+        `Wajib tentukan pilihan untuk ${missing.join(', ')} (pilih obat atau "Tidak Mendapatkan Obat") sebelum menyelesaikan tindakan!`,
+        'error'
+      );
+      document.getElementById('select-anti-nyeri')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return false;
+    }
+    return true;
+  };
+
   const handleOpenCompleteModal = () => {
     if (!selectedProc || isSubmitting) return;
+    if (!validateBeforeComplete()) return;
     setIsConfirmModalOpen(true);
   };
 
   const executeCompleteProcedure = async () => {
     if (!selectedProc || isSubmitting) return;
+    if (!validateBeforeComplete()) {
+      setIsConfirmModalOpen(false);
+      return;
+    }
     setIsSubmitting(true);
     try {
+      const isNoAssistant = noAssistantSelected && selectedAssistantStaffIds.length === 0;
       const updatedChecklist = { 
         ...checklist, 
         procedureDone: true, 
@@ -513,6 +565,7 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
         careGiven: true, 
         controlScheduled: true,
         assistantStaffIds: selectedAssistantStaffIds,
+        noAssistant: isNoAssistant,
       };
       setChecklist(updatedChecklist);
 
@@ -521,15 +574,17 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
         ...formData,
         assistantStaffId: selectedAssistantStaffIds[0] || undefined,
         assistantStaffIds: selectedAssistantStaffIds,
+        noAssistant: isNoAssistant,
         checklistData: updatedChecklist,
-      });
+      } as any);
 
       const res = await completeProcedure(selectedProc.id, {
         assistantStaffId: selectedAssistantStaffIds[0] || undefined,
         assistantStaffIds: selectedAssistantStaffIds,
+        noAssistant: isNoAssistant,
         ...formData,
         checklistData: updatedChecklist,
-      });
+      } as any);
 
       setIsConfirmModalOpen(false);
 
@@ -935,40 +990,88 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
               )}
 
               {/* 3. Petugas Asisten Tindakan Khitan (Master Karyawan & Fee Terintegrasi Payroll) */}
-              <div className="bg-orange-50/50 p-4 sm:p-5 rounded-2xl border border-orange-200/80 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-orange-100 pb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center shrink-0">
-                      <UserCheck className="w-4 h-4" />
+              <div
+                id="assistant-section-card"
+                className={`p-4 sm:p-5 rounded-2xl border-2 space-y-3 transition-all ${
+                  !isAssistantReady && selectedProc.status !== 'COMPLETED'
+                    ? 'bg-amber-100/90 border-amber-500 ring-2 ring-amber-400/60 shadow-md shadow-amber-200/70'
+                    : noAssistantSelected
+                    ? 'bg-slate-50 border-slate-300 shadow-xs'
+                    : 'bg-emerald-50/70 border-emerald-300 shadow-xs'
+                }`}
+              >
+                <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-2.5 ${
+                  !isAssistantReady && selectedProc.status !== 'COMPLETED'
+                    ? 'border-amber-300'
+                    : noAssistantSelected
+                    ? 'border-slate-200'
+                    : 'border-emerald-200'
+                }`}>
+                  <div className="flex items-center gap-2.5">
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      !isAssistantReady && selectedProc.status !== 'COMPLETED'
+                        ? 'bg-amber-500 text-white shadow-xs'
+                        : noAssistantSelected
+                        ? 'bg-slate-600 text-white'
+                        : 'bg-emerald-600 text-white'
+                    }`}>
+                      {!isAssistantReady && selectedProc.status !== 'COMPLETED' ? (
+                        <AlertTriangle className="w-5 h-5" />
+                      ) : (
+                        <UserCheck className="w-5 h-5" />
+                      )}
                     </div>
                     <div>
-                      <h4 className="text-xs font-black text-orange-950 uppercase tracking-wider">
-                        Petugas Asisten Tindakan Khitan
+                      <h4 className={`text-xs sm:text-sm font-black uppercase tracking-wider flex items-center gap-2 flex-wrap ${
+                        !isAssistantReady && selectedProc.status !== 'COMPLETED'
+                          ? 'text-amber-950'
+                          : noAssistantSelected
+                          ? 'text-slate-900'
+                          : 'text-emerald-950'
+                      }`}>
+                        <span>Petugas Asisten Tindakan Khitan</span>
+                        {!isAssistantReady && selectedProc.status !== 'COMPLETED' && (
+                          <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-600 text-white tracking-wider">
+                            Wajib Dipilih
+                          </span>
+                        )}
                       </h4>
-                      <p className="text-[11px] text-orange-800/80">
-                        Asisten dari daftar karyawan resmi. Fee per pasien otomatis dialokasikan ke rekap payroll.
+                      <p className={`text-[11px] font-medium ${
+                        !isAssistantReady && selectedProc.status !== 'COMPLETED'
+                          ? 'text-amber-900'
+                          : 'text-slate-600'
+                      }`}>
+                        Asisten dari daftar karyawan resmi (fee otomatis ke payroll), atau pilih &quot;Tidak Ada Asisten&quot; jika dokter sendiri.
                       </p>
                     </div>
                   </div>
-                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-orange-100 text-orange-900 border border-orange-200 shrink-0">
-                    {selectedAssistantStaffIds.length} Asisten Dipilih (Bisa &gt; 1)
+                  <span className={`text-[11px] font-black px-2.5 py-1 rounded-lg border shrink-0 self-start sm:self-auto ${
+                    !isAssistantReady && selectedProc.status !== 'COMPLETED'
+                      ? 'bg-rose-50 text-rose-800 border-rose-300'
+                      : noAssistantSelected
+                      ? 'bg-slate-200 text-slate-800 border-slate-300'
+                      : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                  }`}>
+                    {noAssistantSelected && selectedAssistantStaffIds.length === 0
+                      ? 'Tidak Ada Asisten'
+                      : `${selectedAssistantStaffIds.length} Asisten Dipilih`}
                   </span>
                 </div>
 
                 {/* Selected Assistants Badges */}
                 {selectedAssistantStaffIds.length > 0 ? (
-                  <div className="flex flex-wrap gap-2 p-3 bg-white rounded-xl border border-orange-100">
+                  <div className="flex flex-wrap gap-2 p-3 bg-white rounded-xl border border-emerald-200">
                     {Array.from(new Set(selectedAssistantStaffIds)).map((astId, idx) => {
                       const emp = employees.find(e => e.id === astId);
                       if (!emp) return null;
                       return (
                         <span
                           key={`asst-sel-${astId}-${idx}`}
-                          className="inline-flex items-center gap-2 px-3 py-1.5 bg-orange-50 border border-orange-200 text-orange-950 rounded-xl text-xs font-bold shadow-2xs"
+                          className="inline-flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-xl text-xs font-bold shadow-2xs"
                         >
-                          <UserCheck className="w-4 h-4 text-orange-600 shrink-0" />
+                          <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                           <span>{emp.name}</span>
-                          <span className="text-[10px] text-orange-800/70 font-semibold bg-white px-2 py-0.5 rounded border border-orange-200">
+                          <span className="text-[10px] text-emerald-800/80 font-semibold bg-white px-2 py-0.5 rounded border border-emerald-200">
                             {emp.position} • Fee: Rp {(emp.defaultPatientFee ?? 0).toLocaleString('id-ID')} / px
                           </span>
                           {selectedProc.status !== 'COMPLETED' && (
@@ -985,26 +1088,47 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
                       );
                     })}
                   </div>
+                ) : noAssistantSelected ? (
+                  <div className="p-3 bg-white rounded-xl border border-slate-300 text-xs text-slate-700 font-bold flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-slate-600 shrink-0" />
+                      <span>Dipilih: <strong>Tidak Ada Asisten / Tanpa Tenaga Medis</strong> (fee asisten Rp 0)</span>
+                    </span>
+                    {selectedProc.status !== 'COMPLETED' && (
+                      <button
+                        type="button"
+                        onClick={() => setNoAssistantSelected(false)}
+                        className="text-[11px] font-bold text-slate-500 hover:text-rose-600 cursor-pointer underline"
+                      >
+                        Ubah
+                      </button>
+                    )}
+                  </div>
                 ) : (
-                  <div className="p-3 bg-white rounded-xl border border-orange-100 text-xs text-orange-700/70 italic flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                    <span>Belum ada asisten dipilih. Pilih minimal 1 asisten untuk pencatatan fee dan rekam medis.</span>
+                  <div className="p-3 bg-white rounded-xl border-2 border-dashed border-rose-400 text-xs text-rose-800 font-bold flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>Belum dipilih! Wajib pilih minimal 1 asisten atau klik tombol &quot;Tidak Ada Asisten&quot; di bawah agar tindakan dapat diselesaikan.</span>
                   </div>
                 )}
 
                 {selectedProc.status !== 'COMPLETED' && (
-                  <div className="space-y-2 pt-1">
+                  <div className="space-y-2.5 pt-1">
                     <select
                       value=""
                       onChange={(e) => {
                         const val = Number(e.target.value);
-                        if (val && !selectedAssistantStaffIds.includes(val)) {
+                        if (val === -1) {
+                          setSelectedAssistantStaffIds([]);
+                          setNoAssistantSelected(true);
+                        } else if (val > 0 && !selectedAssistantStaffIds.includes(val)) {
+                          setNoAssistantSelected(false);
                           setSelectedAssistantStaffIds([...selectedAssistantStaffIds, val]);
                         }
                       }}
-                      className="w-full py-2 px-3 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer shadow-2xs"
+                      className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-800 cursor-pointer shadow-2xs"
                     >
                       <option value="">+ Tambah Petugas Asisten dari Master Karyawan...</option>
+                      <option value={-1}>Tidak Ada Asisten / Tanpa Tenaga Medis (Fee Rp 0)</option>
                       {employees
                         .filter(e => e.isActive && !selectedAssistantStaffIds.includes(e.id))
                         .map((emp, idx) => (
@@ -1016,7 +1140,25 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
 
                     {/* Quick Selection Buttons */}
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] font-bold text-orange-900/60 uppercase tracking-wider mr-1">Pilih Cepat:</span>
+                      <span className="text-[10px] font-black text-slate-700 uppercase tracking-wider mr-1">Pilih Cepat:</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (noAssistantSelected) {
+                            setNoAssistantSelected(false);
+                          } else {
+                            setSelectedAssistantStaffIds([]);
+                            setNoAssistantSelected(true);
+                          }
+                        }}
+                        className={`text-[11px] px-2.5 py-1 rounded-lg border font-bold transition-all cursor-pointer ${
+                          noAssistantSelected && selectedAssistantStaffIds.length === 0
+                            ? 'bg-slate-800 text-white border-slate-800 shadow-2xs'
+                            : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        {noAssistantSelected && selectedAssistantStaffIds.length === 0 ? '✓ ' : ''}Tidak Ada Asisten
+                      </button>
                       {employees.filter(e => e.isActive).map((emp, idx) => {
                         const isSelected = selectedAssistantStaffIds.includes(emp.id);
                         return (
@@ -1027,13 +1169,14 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
                               if (isSelected) {
                                 setSelectedAssistantStaffIds(selectedAssistantStaffIds.filter(id => id !== emp.id));
                               } else {
+                                setNoAssistantSelected(false);
                                 setSelectedAssistantStaffIds([...selectedAssistantStaffIds, emp.id]);
                               }
                             }}
-                            className={`text-[11px] px-2.5 py-1 rounded-lg border font-semibold transition-all cursor-pointer ${
+                            className={`text-[11px] px-2.5 py-1 rounded-lg border font-bold transition-all cursor-pointer ${
                               isSelected 
-                                ? 'bg-orange-600 text-white border-orange-600 shadow-2xs' 
-                                : 'bg-white hover:bg-orange-50 text-slate-700 border-slate-200 hover:border-orange-200'
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs' 
+                                : 'bg-white hover:bg-amber-50 text-slate-800 border-slate-300 hover:border-amber-400'
                             }`}
                           >
                             {isSelected ? '✓ ' : '+ '}{emp.name}
@@ -1230,6 +1373,11 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
                 categoryName={selectedProc.categoryCode}
                 packageName={selectedProc.packageName}
                 isReadOnly={selectedProc.status === 'COMPLETED'}
+                declinedDrugs={checklist.declinedDrugs}
+                onDeclinedDrugsChange={(nextDeclined) => {
+                  setChecklist((prev) => ({ ...prev, declinedDrugs: nextDeclined }));
+                }}
+                onMedicationStatusChange={setMedicationStatus}
               />
 
               {/* 6. Action Buttons */}
@@ -1409,6 +1557,8 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
                   <span className="font-bold text-slate-900 text-right max-w-xs">
                     {selectedAssistantStaffIds.length > 0
                       ? selectedAssistantStaffIds.map(id => employees.find(e => e.id === id)?.name).filter(Boolean).join(', ')
+                      : noAssistantSelected
+                      ? 'Tidak Ada Asisten (Tanpa Tenaga Medis)'
                       : (selectedProc.assistantStaffName || 'Tanpa Asisten Khusus')}
                   </span>
                 </div>
