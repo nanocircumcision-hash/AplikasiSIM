@@ -27,6 +27,13 @@ export const AVAILABLE_MENU_PERMISSIONS: MenuPermissionItem[] = [
     defaultRoles: ['owner', 'admin', 'doctor', 'staff'],
   },
   {
+    id: 'patients.edit_completed',
+    label: 'Edit Pasien Selesai Tersunat (Buka Kunci)',
+    category: 'Pelayanan Khitan',
+    description: 'Izin sensitif untuk mengedit paket, metode, dokter, jadwal, tarif, diskon, dan DP pada pasien yang sudah selesai tindakan & lunas. Hanya untuk Owner/Super Admin & akun khusus pilihan.',
+    defaultRoles: ['owner', 'super_admin'],
+  },
+  {
     id: 'bookings',
     label: 'Booking Jadwal Khitan',
     category: 'Pelayanan Khitan',
@@ -217,7 +224,9 @@ export function getDefaultPermissionsForRole(role: UserRole): string[] {
     return ALL_MENU_IDS;
   }
   if (role === 'admin') {
-    return ALL_MENU_IDS.filter((id) => id !== 'stock_reduction' && id !== 'products.edit_price');
+    return ALL_MENU_IDS.filter(
+      (id) => id !== 'stock_reduction' && id !== 'products.edit_price' && id !== 'patients.edit_completed'
+    );
   }
   if (role === 'doctor') {
     return ['dashboard', 'patients', 'bookings', 'procedures', 'doctor-fees', 'products'];
@@ -324,6 +333,13 @@ export function canDeleteProduct(user: User | null): boolean {
   return permissions.includes('products.delete');
 }
 
+export function canEditCompletedPatient(user: User | null): boolean {
+  if (!user) return false;
+  if (isPrivilegedOwnerOrSuper(user)) return true;
+  const permissions = getUserEffectivePermissions(user);
+  return permissions.includes('patients.edit_completed');
+}
+
 export function hasMenuPermission(user: User | null, menuId: string): boolean {
   if (!user) return false;
 
@@ -335,6 +351,7 @@ export function hasMenuPermission(user: User | null, menuId: string): boolean {
   if (menuId === 'products.edit_price') return canEditProductPrice(user);
   if (menuId === 'products.update_stock') return canUpdateProductStock(user);
   if (menuId === 'products.delete') return canDeleteProduct(user);
+  if (menuId === 'patients.edit_completed') return canEditCompletedPatient(user);
 
   // Super Admin & Owner always have access to branches and core admin modules
   if (user.role === 'admin' || user.role === 'owner' || user.role === 'super_admin') {

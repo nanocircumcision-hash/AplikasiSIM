@@ -12,11 +12,13 @@ import {
   MENU_CATEGORIES, 
   getDefaultPermissionsForRole, 
   ALL_MENU_IDS,
-  getUserEffectivePermissions
+  getUserEffectivePermissions,
+  isPrivilegedOwnerOrSuper
 } from '../../utils/permissionUtils';
 
 export const UserManagementView: React.FC = () => {
   const { usersList, createUser, updateUser, deleteUser, currentUser, branches, activeBranchCode, showToast } = useClinic();
+  const canManageCompletedPatientPerm = isPrivilegedOwnerOrSuper(currentUser);
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [branchFilter, setBranchFilter] = useState('ALL');
@@ -127,6 +129,10 @@ export const UserManagementView: React.FC = () => {
   };
 
   const handleTogglePermission = (menuId: string) => {
+    if (menuId === 'patients.edit_completed' && !canManageCompletedPatientPerm) {
+      showToast('Hanya Owner / Super Admin yang dapat mengatur izin Edit Pasien Selesai Tersunat.', 'error');
+      return;
+    }
     setSelectedPermissions((prev) => {
       if (prev.includes(menuId)) {
         return prev.filter((id) => id !== menuId);
@@ -137,15 +143,35 @@ export const UserManagementView: React.FC = () => {
   };
 
   const handleSelectAllPermissions = () => {
-    setSelectedPermissions([...ALL_MENU_IDS]);
+    if (canManageCompletedPatientPerm) {
+      setSelectedPermissions([...ALL_MENU_IDS]);
+      return;
+    }
+    setSelectedPermissions((prev) => {
+      const preservedSpecial = prev.includes('patients.edit_completed') ? ['patients.edit_completed'] : [];
+      const allowed = ALL_MENU_IDS.filter((id) => id !== 'patients.edit_completed');
+      return Array.from(new Set([...allowed, ...preservedSpecial]));
+    });
   };
 
   const handleResetToRoleDefault = () => {
-    setSelectedPermissions(getDefaultPermissionsForRole(formData.role));
+    const defaults = getDefaultPermissionsForRole(formData.role);
+    if (canManageCompletedPatientPerm) {
+      setSelectedPermissions(defaults);
+      return;
+    }
+    setSelectedPermissions((prev) => {
+      const preservedSpecial = prev.includes('patients.edit_completed') ? ['patients.edit_completed'] : [];
+      return Array.from(new Set([...defaults.filter((id) => id !== 'patients.edit_completed'), ...preservedSpecial]));
+    });
   };
 
   const handleClearAllPermissions = () => {
-    setSelectedPermissions([]);
+    if (canManageCompletedPatientPerm) {
+      setSelectedPermissions([]);
+      return;
+    }
+    setSelectedPermissions((prev) => (prev.includes('patients.edit_completed') ? ['patients.edit_completed'] : []));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -786,7 +812,7 @@ export const UserManagementView: React.FC = () => {
                         onClick={handleSelectAllPermissions}
                         className="px-2.5 py-1 text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors cursor-pointer"
                       >
-                        Pilih Semua (19)
+                        Pilih Semua ({ALL_MENU_IDS.length})
                       </button>
                       <button
                         type="button"
@@ -838,12 +864,18 @@ export const UserManagementView: React.FC = () => {
                               onClick={() => {
                                 if (allSelectedInCat) {
                                   setSelectedPermissions((prev) =>
-                                    prev.filter((id) => !categoryMenus.some((m) => m.id === id))
+                                    prev.filter((id) => {
+                                      if (id === 'patients.edit_completed' && !canManageCompletedPatientPerm) return true;
+                                      return !categoryMenus.some((m) => m.id === id);
+                                    })
                                   );
                                 } else {
                                   const toAdd = categoryMenus
                                     .map((m) => m.id)
-                                    .filter((id) => !selectedPermissions.includes(id));
+                                    .filter((id) => {
+                                      if (id === 'patients.edit_completed' && !canManageCompletedPatientPerm) return false;
+                                      return !selectedPermissions.includes(id);
+                                    });
                                   setSelectedPermissions((prev) => [...prev, ...toAdd]);
                                 }
                               }}
@@ -867,9 +899,14 @@ export const UserManagementView: React.FC = () => {
                                 menu.id === 'view_revenue_profit' ||
                                 menu.id === 'stock_reduction' ||
                                 menu.id === 'products.edit_price' ||
-                                menu.id === 'products.delete';
+                                menu.id === 'products.delete' ||
+                                menu.id === 'patients.edit_completed';
                               const badgeLabel =
-                                menu.id === 'stock_reduction'
+                                menu.id === 'patients.edit_completed'
+                                  ? canManageCompletedPatientPerm
+                                    ? 'Izin Khusus'
+                                    : 'Khusus Owner'
+                                  : menu.id === 'stock_reduction'
                                   ? 'Kurangi Stok'
                                   : menu.id === 'products.edit_price'
                                   ? 'Atur Harga Produk'

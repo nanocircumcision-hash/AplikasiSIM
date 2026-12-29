@@ -2869,6 +2869,22 @@ app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
       ? String(password).trim()
       : crypto.randomBytes(12).toString('hex');
 
+    const isOwnerOrSuperActor = actorRole === 'owner' || actorRole === 'super_admin';
+    let sanitizedPermissions: string[] = [];
+    if (Array.isArray(permissions)) {
+      sanitizedPermissions = permissions.map((p) => String(p));
+    } else if (typeof permissions === 'string') {
+      try {
+        const parsed = JSON.parse(permissions);
+        if (Array.isArray(parsed)) sanitizedPermissions = parsed.map((p) => String(p));
+      } catch {
+        sanitizedPermissions = [];
+      }
+    }
+    if (!isOwnerOrSuperActor) {
+      sanitizedPermissions = sanitizedPermissions.filter((p) => p !== 'patients.edit_completed');
+    }
+
     const inserted = await db.insert(users).values({
       uid,
       email: cleanEmail,
@@ -2876,7 +2892,7 @@ app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
       role: role.toLowerCase(),
       phone: phone || '',
       passwordHash: hashPasswordSecure(initialPassword),
-      permissions: permissions ? JSON.stringify(permissions) : '[]',
+      permissions: JSON.stringify(sanitizedPermissions),
       branchCode: (branchCode || 'PUSAT').toUpperCase(),
       isActive: true,
       isGhost: false, // Strictly forbid creating ghost accounts via API
@@ -2934,7 +2950,33 @@ app.put('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
       if (role) updateData.role = role.toLowerCase();
       if (branchCode) updateData.branchCode = String(branchCode).trim().toUpperCase();
       if (permissions !== undefined) {
-        updateData.permissions = typeof permissions === 'string' ? permissions : JSON.stringify(permissions);
+        const isOwnerOrSuperActor = actorRole === 'owner' || actorRole === 'super_admin';
+        let incomingPerms: string[] = [];
+        if (Array.isArray(permissions)) {
+          incomingPerms = permissions.map((p) => String(p));
+        } else if (typeof permissions === 'string') {
+          try {
+            const parsed = JSON.parse(permissions);
+            if (Array.isArray(parsed)) incomingPerms = parsed.map((p) => String(p));
+          } catch {
+            incomingPerms = [];
+          }
+        }
+        if (!isOwnerOrSuperActor) {
+          let existingPerms: string[] = [];
+          try {
+            const parsedExisting = JSON.parse(userRow.permissions || '[]');
+            if (Array.isArray(parsedExisting)) existingPerms = parsedExisting.map((p) => String(p));
+          } catch {
+            existingPerms = [];
+          }
+          const hadSpecialEdit = existingPerms.includes('patients.edit_completed');
+          incomingPerms = incomingPerms.filter((p) => p !== 'patients.edit_completed');
+          if (hadSpecialEdit) {
+            incomingPerms.push('patients.edit_completed');
+          }
+        }
+        updateData.permissions = JSON.stringify(incomingPerms);
       }
       if (isActive !== undefined) updateData.isActive = Boolean(isActive);
     }
@@ -3522,6 +3564,39 @@ async function hasStockReductionAuthority(req: AuthRequest): Promise<boolean> {
     if (matched.length > 0 && matched[0].permissions) {
       const perms = JSON.parse(matched[0].permissions);
       if (Array.isArray(perms) && (perms.includes('stock_reduction') || perms.includes('products.reduce'))) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+async function hasEditCompletedPatientAuthority(req: AuthRequest): Promise<boolean> {
+  const tokenRole = String(req.user?.role || '').toLowerCase();
+  if (tokenRole === 'owner' || tokenRole === 'super_admin' || tokenRole === 'superadmin' || tokenRole === 'master') {
+    return true;
+  }
+  try {
+    const uid = req.user?.uid;
+    const email = req.user?.email;
+    const matched = await db.select().from(users).where(
+      or(
+        uid ? eq(users.uid, String(uid)) : sql`false`,
+        email ? eq(users.email, String(email)) : sql`false`
+      )
+    ).limit(1);
+    if (matched.length === 0) return false;
+    const dbUser = matched[0];
+    if (dbUser.isActive === false) return false;
+    const dbRole = String(dbUser.role || tokenRole).toLowerCase();
+    if (dbRole === 'owner' || dbRole === 'super_admin' || dbRole === 'superadmin' || dbRole === 'master') {
+      return true;
+    }
+    if (dbUser.permissions) {
+      const perms = JSON.parse(dbUser.permissions);
+      if (Array.isArray(perms) && perms.includes('patients.edit_completed')) {
         return true;
       }
     }
@@ -7081,6 +7156,7 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
 
     const linkedBookings = await db.select().from(bookings).where(eq(bookings.patientId, patientId)).orderBy(desc(bookings.id));
     let patientLockStatus: Awaited<ReturnType<typeof getBookingLockStatus>> | null = null;
+    let usedCompletedOverride = false;
     if (linkedBookings.length > 0) {
       const targetBooking =
         linkedBookings.find(b => b.status !== 'CANCELLED' && b.status !== 'NO_SHOW') ||
@@ -7123,9 +7199,13 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
           incomingDp !== targetBooking.dpAmount;
 
         if (hasLockedMutation) {
-          return res.status(403).json({
-            error: 'Data Terkunci: Tindakan pasien telah SELESAI dan pembayaran telah LUNAS. Metode khitan, paket, tarif, diskon, dan pembayaran tidak dapat diubah (hanya biodata pasien yang dapat diperbarui).',
-          });
+          const canOverrideLocked = await hasEditCompletedPatientAuthority(req);
+          if (!canOverrideLocked) {
+            return res.status(403).json({
+              error: 'Data Terkunci: Tindakan pasien telah SELESAI dan pembayaran telah LUNAS. Hanya akun khusus dengan izin "Edit Pasien Selesai Tersunat" yang dapat mengubah paket, metode, dokter, jadwal, tarif, diskon, atau pembayaran.',
+            });
+          }
+          usedCompletedOverride = true;
         }
       }
     }
@@ -7191,7 +7271,7 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         linkedBookings.find(b => b.status !== 'CANCELLED') ||
         linkedBookings[0];
 
-      if (patientLockStatus?.isFinalizedLocked) {
+      if (patientLockStatus?.isFinalizedLocked && !usedCompletedOverride) {
         await recordAudit('UPDATE', 'PATIENT', current.rmNumber, req.user?.email || 'Staff', `Edit biodata pasien terkunci (layanan & pembayaran tidak diubah): ${fullName || current.fullName}`);
         return res.json({ success: true, lockedFinals: true, message: 'Biodata pasien berhasil diperbarui (Metode & Pembayaran tetap terkunci karena tindakan selesai dan lunas)' });
       }
@@ -7600,11 +7680,17 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
       await ensureIncludedItemsForBooking(newBk.id);
     }
 
-    await recordAudit('UPDATE', 'PATIENT', current.rmNumber, req.user?.email || 'Staff', `Edit data pasien & sinkronisasi booking/tindakan/kasir: ${fullName || current.fullName}`);
+    const auditNote = usedCompletedOverride
+      ? `[IZIN KHUSUS] Edit pasien selesai tersunat & lunas (sinkronisasi booking/tindakan/kasir): ${fullName || current.fullName}`
+      : `Edit data pasien & sinkronisasi booking/tindakan/kasir: ${fullName || current.fullName}`;
+    await recordAudit('UPDATE', 'PATIENT', current.rmNumber, req.user?.email || 'Staff', auditNote);
     res.json({
       success: true,
       syncedBooking,
-      message: syncedBooking
+      usedCompletedOverride,
+      message: usedCompletedOverride
+        ? 'Perubahan pasien selesai tersunat berhasil disimpan (Izin Khusus & tercatat di Audit Log)'
+        : syncedBooking
         ? `Data pasien & jadwal booking (${syncedBooking.bookingDate} ${syncedBooking.bookingTime} WIB) berhasil disinkronkan`
         : 'Data pasien berhasil diperbarui',
     });
