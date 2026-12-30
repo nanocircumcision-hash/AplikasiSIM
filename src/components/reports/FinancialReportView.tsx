@@ -18,8 +18,12 @@ interface BranchBreakdownItem {
   branchName: string;
   completedProceduresCount: number;
   revenue: number;
+  procedureRevenue?: number;
   packageRevenue: number;
   addonRevenue: number;
+  retailSalesRevenue?: number;
+  retailSalesCount?: number;
+  retailHpp?: number;
   doctorFees: number;
   employeeFeesAndSalaries: number;
   operatingExpenses: number;
@@ -40,11 +44,13 @@ interface ProfitLossResponse {
   summary?: {
     completedProceduresCount: number;
     totalProceduresCount: number;
+    retailSalesCount?: number;
   };
   revenue: {
     total: number;
     circumcision: number;
     products: number;
+    retailSales?: number;
     other: number;
   };
   deferredDpStats?: {
@@ -63,12 +69,13 @@ interface ProfitLossResponse {
     other: number;
   };
   paymentMethodStats?: {
-    cash: { amount: number; patientCount: number; transactionCount: number };
-    transfer: { amount: number; patientCount: number; transactionCount: number };
-    qris: { amount: number; patientCount: number; transactionCount: number };
-    debit: { amount: number; patientCount: number; transactionCount: number };
-    other: { amount: number; patientCount: number; transactionCount: number };
+    cash: { amount: number; patientCount: number; transactionCount: number; retailCount?: number };
+    transfer: { amount: number; patientCount: number; transactionCount: number; retailCount?: number };
+    qris: { amount: number; patientCount: number; transactionCount: number; retailCount?: number };
+    debit: { amount: number; patientCount: number; transactionCount: number; retailCount?: number };
+    other: { amount: number; patientCount: number; transactionCount: number; retailCount?: number };
     totalPatients: number;
+    totalRetailTransactions?: number;
     totalTransactions: number;
   };
   paymentStatusStats?: {
@@ -92,6 +99,7 @@ interface ProfitLossResponse {
     totalProductHpp: number;
     includedProductHpp: number;
     addonProductHpp: number;
+    retailProductHpp?: number;
   };
   expenses: {
     doctorFees: number;
@@ -188,6 +196,9 @@ export const FinancialReportView: React.FC = () => {
       monthLabel: string;
       completedProceduresCount: number;
       monthlyRevenue: number;
+      retailSalesRevenue?: number;
+      retailSalesCount?: number;
+      retailHpp?: number;
       operatingExpense: number;
       expenseCount: number;
       doctorFees: number;
@@ -200,6 +211,9 @@ export const FinancialReportView: React.FC = () => {
     totals: {
       completedProceduresCount: number;
       monthlyRevenue: number;
+      retailSalesRevenue?: number;
+      retailSalesCount?: number;
+      retailHpp?: number;
       operatingExpense: number;
       expenseCount: number;
       doctorFees: number;
@@ -226,13 +240,21 @@ export const FinancialReportView: React.FC = () => {
   const [productsData, setProductsData] = useState<{
     summary: {
       totalTransactions: number;
-      totalItemsDisbursed: number;
-      totalRevenue: number;
-      totalCost: number;
-      totalMargin: number;
-      totalIncludedItems: number;
-      totalAddonItems: number;
-      totalManualOutItems: number;
+      totalItemsDisbursed?: number;
+      totalQtyDisbursed?: number;
+      totalRevenue?: number;
+      totalRevenueAddons?: number;
+      totalRevenueRetail?: number;
+      totalCost?: number;
+      totalProductHpp?: number;
+      totalMargin?: number;
+      totalIncludedItems?: number;
+      totalQtyIncluded?: number;
+      totalAddonItems?: number;
+      totalQtyAddon?: number;
+      totalQtyRetail?: number;
+      totalManualOutItems?: number;
+      totalQtyManualOut?: number;
     };
     items: Array<{
       productId: number;
@@ -242,6 +264,7 @@ export const FinancialReportView: React.FC = () => {
       size: string | null;
       qtyIncluded: number;
       qtyAddon: number;
+      qtyRetail?: number;
       qtyTotal: number;
       qtyDeducted: number;
       totalRevenue: number;
@@ -413,13 +436,17 @@ export const FinancialReportView: React.FC = () => {
   const totalRev = reportData?.revenue?.total ?? 0;
   const circumcisionRev = reportData?.revenue?.circumcision ?? 0;
   const productsRev = reportData?.revenue?.products ?? 0;
-  const addonHpp = reportData?.cogs?.addonProductHpp ?? reportData?.cogs?.totalProductHpp ?? 0;
+  const retailSalesRev = reportData?.revenue?.retailSales ?? 0;
+  const retailSalesCount = reportData?.summary?.retailSalesCount ?? 0;
+  const addonHpp = reportData?.cogs?.addonProductHpp ?? 0;
+  const retailHpp = reportData?.cogs?.retailProductHpp ?? 0;
+  const totalProductHpp = reportData?.cogs?.totalProductHpp ?? (addonHpp + retailHpp);
   const doctorFees = reportData?.expenses?.doctorFees ?? 0;
   const employeeFees = reportData?.expenses?.employeeFees ?? 0;
   const salaries = reportData?.expenses?.salaries ?? 0;
   const employeeFeesAndSalaries = reportData?.expenses?.employeeFeesAndSalaries ?? (employeeFees + salaries);
   const totalOperating = reportData?.expenses?.totalOperating ?? 0;
-  const totalBeban = reportData?.expenses?.totalBeban ?? (totalOperating + addonHpp + doctorFees + employeeFeesAndSalaries);
+  const totalBeban = reportData?.expenses?.totalBeban ?? (totalOperating + totalProductHpp + doctorFees + employeeFeesAndSalaries);
   const netProfit = reportData?.netProfit ?? (totalRev - totalBeban);
 
   // Stock inventory valuation numbers
@@ -552,6 +579,7 @@ export const FinancialReportView: React.FC = () => {
       rows.push(['1. PENERIMAAN / OMZET KAS MASUK', '']);
       rows.push(['Pelunasan & Kas Masuk Paket Khitan', maskVal(circumcisionRev)]);
       rows.push(['Penjualan Produk & Obat Tambahan (Add-on)', maskVal(productsRev)]);
+      rows.push([`Penjualan Obat / Alkes Langsung (${retailSalesCount} trx)`, maskVal(retailSalesRev)]);
       rows.push(['Pendapatan Lainnya', maskVal(reportData?.revenue?.other ?? 0)]);
       rows.push(['TOTAL OMZET KAS MASUK', maskVal(totalRev)]);
       rows.push([]);
@@ -618,6 +646,9 @@ export const FinancialReportView: React.FC = () => {
       });
       if (addonHpp > 0) {
         rows.push(['4) Harga Pokok Produk Tambahan (Add-on Luar Paket)', maskVal(addonHpp)]);
+      }
+      if (retailHpp > 0) {
+        rows.push(['5) Harga Pokok Penjualan Obat / Alkes Langsung', maskVal(retailHpp)]);
       }
       rows.push(['TOTAL PENGELUARAN / BEBAN', maskVal(totalBeban)]);
       rows.push([]);
@@ -1166,7 +1197,7 @@ export const FinancialReportView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-black uppercase text-slate-500">Omzet (Tindakan Selesai)</span>
+                <span className="text-xs font-black uppercase text-slate-500">Total Omzet Diakui</span>
                 <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
                   <TrendingUp className="w-4 h-4" />
                 </div>
@@ -1175,7 +1206,9 @@ export const FinancialReportView: React.FC = () => {
                 {formatRupiah(totalRev)}
               </div>
               <p className="text-[11px] text-slate-400 font-medium mt-1">
-                {canSeeFinancials ? `Paket: ${formatRupiah(circumcisionRev)}${productsRev > 0 ? ` • Add-on: ${formatRupiah(productsRev)}` : ''}` : 'Hanya dapat dilihat Owner'}
+                {canSeeFinancials
+                  ? `Paket: ${formatRupiah(circumcisionRev)}${productsRev > 0 ? ` • Add-on: ${formatRupiah(productsRev)}` : ''}${retailSalesRev > 0 ? ` • Obat/Alkes: ${formatRupiah(retailSalesRev)}` : ''}`
+                  : 'Hanya dapat dilihat Owner'}
               </p>
             </div>
 
@@ -1196,17 +1229,17 @@ export const FinancialReportView: React.FC = () => {
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-black uppercase text-slate-500">Beban Operasional Klinik</span>
+                <span className="text-xs font-black uppercase text-slate-500">Beban Operasional &amp; HPP</span>
                 <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
                   <TrendingDown className="w-4 h-4" />
                 </div>
               </div>
               <div className="text-xl font-black font-mono text-rose-600 mt-2">
-                {formatRupiah(totalOperating + addonHpp)}
+                {formatRupiah(totalOperating + totalProductHpp)}
               </div>
               <p className="text-[11px] text-slate-400 font-medium mt-1">
                 {canSeeFinancials
-                  ? (addonHpp > 0 ? `Operasional: ${formatRupiah(totalOperating)} • Add-on HPP: ${formatRupiah(addonHpp)}` : 'Sewa, listrik, konsumsi & ATK')
+                  ? (totalProductHpp > 0 ? `Operasional: ${formatRupiah(totalOperating)} • HPP Produk: ${formatRupiah(totalProductHpp)}` : 'Sewa, listrik, konsumsi & ATK')
                   : 'Beban operasional bulan terpilih'}
               </p>
             </div>
@@ -1285,9 +1318,15 @@ export const FinancialReportView: React.FC = () => {
 
                       <div className="mt-3 space-y-1 text-xs">
                         <div className="flex justify-between text-slate-600">
-                          <span>Omzet Selesai:</span>
+                          <span>Total Omzet:</span>
                           <span className="font-mono font-bold text-emerald-700">{formatRupiah(br.revenue)}</span>
                         </div>
+                        {(br.retailSalesRevenue ?? 0) > 0 && (
+                          <div className="flex justify-between text-teal-700 text-[11px]">
+                            <span>Obat / Alkes ({br.retailSalesCount ?? 0} trx):</span>
+                            <span className="font-mono font-bold">{formatRupiah(br.retailSalesRevenue || 0)}</span>
+                          </div>
+                        )}
                         <div className="flex justify-between text-slate-600">
                           <span>Total Beban:</span>
                           <span className="font-mono font-bold text-rose-600">- {formatRupiah(br.totalExpenses)}</span>
@@ -1344,7 +1383,7 @@ export const FinancialReportView: React.FC = () => {
                     {monthlyClassification.months.map((m) => {
                       const activeYm = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
                       const isRowActive = filterMode === 'MONTH' && m.periodMonth === activeYm;
-                      const sdmTotal = m.doctorFees + m.employeeFeesAndSalaries + m.addonHpp;
+                      const sdmTotal = m.doctorFees + m.employeeFeesAndSalaries + m.addonHpp + (m.retailHpp ?? 0);
                       return (
                         <tr
                           key={`pl-monthly-${m.periodMonth}`}
@@ -1373,7 +1412,12 @@ export const FinancialReportView: React.FC = () => {
                             {m.completedProceduresCount} anak
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
-                            {formatRupiah(m.monthlyRevenue)}
+                            <div>{formatRupiah(m.monthlyRevenue)}</div>
+                            {(m.retailSalesRevenue ?? 0) > 0 && (
+                              <div className="text-[10px] font-sans font-semibold text-teal-600">
+                                Termasuk {formatRupiah(m.retailSalesRevenue || 0)} Obat/Alkes
+                              </div>
+                            )}
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-600">
                             - {formatRupiah(m.operatingExpense)}
@@ -1416,7 +1460,8 @@ export const FinancialReportView: React.FC = () => {
                         - {formatRupiah(
                           monthlyClassification.totals.doctorFees +
                           monthlyClassification.totals.employeeFeesAndSalaries +
-                          monthlyClassification.totals.addonHpp
+                          monthlyClassification.totals.addonHpp +
+                          (monthlyClassification.totals.retailHpp ?? 0)
                         )}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono text-emerald-400">
@@ -1447,7 +1492,7 @@ export const FinancialReportView: React.FC = () => {
               {/* 1. Penerimaan */}
               <div className="space-y-2">
                 <div className="flex justify-between font-black text-slate-900 uppercase text-xs tracking-wider pb-1 border-b border-slate-200">
-                  <span>1. Penerimaan / Omzet (Tindakan Selesai Sunat)</span>
+                  <span>1. Penerimaan / Omzet Klinik</span>
                   <span>Nominal (Rp)</span>
                 </div>
                 <div className="flex justify-between text-slate-700 pl-4">
@@ -1460,17 +1505,26 @@ export const FinancialReportView: React.FC = () => {
                     <span className="font-mono font-bold text-sky-700">+ {formatRupiah(productsRev)}</span>
                   </div>
                 )}
+                {retailSalesRev > 0 && (
+                  <div className="flex justify-between text-teal-800 pl-4">
+                    <span>• Penjualan Obat / Alkes Langsung ({retailSalesCount} trx non-tindakan)</span>
+                    <span className="font-mono font-bold text-teal-700">+ {formatRupiah(retailSalesRev)}</span>
+                  </div>
+                )}
 
-                {/* Rincian Metode Pembayaran Pasien & Jumlah Orang/Status */}
+                {/* Rincian Metode Pembayaran Pasien & Penjualan Retail */}
                 {paymentMethods && (totalRev > 0 || (paymentMethodStats?.totalTransactions ?? 0) > 0) && (
                   <div className="pl-5 pr-3 py-2.5 my-1.5 bg-slate-50 rounded-xl border border-slate-200/80 text-xs text-slate-600 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200/70">
                       <span className="font-bold text-slate-800 text-[11px] uppercase tracking-wider">
-                        Rincian Jalur Penerimaan (Tindakan Selesai):
+                        Rincian Jalur Penerimaan (Tindakan &amp; Obat/Alkes):
                       </span>
                       {paymentMethodStats && (
                         <span className="text-[11px] font-bold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
-                          Total: {paymentMethodStats.totalPatients} pasien ({paymentMethodStats.totalTransactions} trx)
+                          {paymentMethodStats.totalPatients} pasien
+                          {(paymentMethodStats.totalRetailTransactions ?? 0) > 0
+                            ? ` + ${paymentMethodStats.totalRetailTransactions} trx obat/alkes`
+                            : ` (${paymentMethodStats.totalTransactions} trx)`}
                         </span>
                       )}
                     </div>
@@ -1490,8 +1544,9 @@ export const FinancialReportView: React.FC = () => {
                               <span>- {row.label}</span>
                               {row.stat && (
                                 <span className="inline-flex items-center px-2 py-0.5 rounded bg-white text-slate-800 border border-slate-200 text-[10.5px] font-bold">
-                                  {row.stat.patientCount} orang
-                                  {row.stat.transactionCount > row.stat.patientCount
+                                  {row.stat.patientCount} pasien
+                                  {(row.stat.retailCount ?? 0) > 0 ? ` + ${row.stat.retailCount} retail` : ''}
+                                  {row.stat.transactionCount > row.stat.patientCount + (row.stat.retailCount ?? 0)
                                     ? ` (${row.stat.transactionCount} trx)`
                                     : ''}
                                 </span>
@@ -1557,6 +1612,13 @@ export const FinancialReportView: React.FC = () => {
                   <div className="flex justify-between text-slate-700 pl-4">
                     <span>• 4. Harga Pokok Produk Tambahan (Add-on Luar Paket)</span>
                     <span className="font-mono font-semibold text-slate-900">{formatRupiah(addonHpp)}</span>
+                  </div>
+                )}
+
+                {retailHpp > 0 && (
+                  <div className="flex justify-between text-slate-700 pl-4">
+                    <span>• {addonHpp > 0 ? '5' : '4'}. Harga Pokok Penjualan Obat / Alkes Langsung</span>
+                    <span className="font-mono font-semibold text-slate-900">{formatRupiah(retailHpp)}</span>
                   </div>
                 )}
 
@@ -1815,7 +1877,7 @@ export const FinancialReportView: React.FC = () => {
                 Total Barang Terdistribusi
               </div>
               <div className="text-2xl font-black text-slate-900 font-mono mt-1">
-                {productsData?.summary?.totalItemsDisbursed ?? 0}
+                {productsData?.summary?.totalQtyDisbursed ?? productsData?.summary?.totalItemsDisbursed ?? 0}
               </div>
               <div className="text-[10.5px] text-slate-500 mt-0.5">
                 Dari {productsData?.summary?.totalTransactions ?? 0} transaksi tercatat
@@ -1827,22 +1889,22 @@ export const FinancialReportView: React.FC = () => {
                 Item Include Paket Khitan
               </div>
               <div className="text-2xl font-black text-purple-900 font-mono mt-1">
-                {productsData?.summary?.totalIncludedItems ?? 0}
+                {productsData?.summary?.totalQtyIncluded ?? productsData?.summary?.totalIncludedItems ?? 0}
               </div>
               <div className="text-[10.5px] text-purple-700 mt-0.5">
-                Celana khitan & obat paket
+                Celana khitan &amp; obat paket
               </div>
             </div>
 
             <div className="p-4 rounded-xl bg-sky-50/70 border border-sky-200">
               <div className="text-[11px] font-bold text-sky-900 uppercase tracking-wider">
-                Penjualan Tambahan (Add-on)
+                Add-on &amp; Beli Langsung
               </div>
               <div className="text-2xl font-black text-sky-900 font-mono mt-1">
-                {productsData?.summary?.totalAddonItems ?? 0}
+                {(productsData?.summary?.totalQtyAddon ?? productsData?.summary?.totalAddonItems ?? 0) + (productsData?.summary?.totalQtyRetail ?? 0)}
               </div>
               <div className="text-[10.5px] text-sky-700 mt-0.5">
-                Obat & alkes ekstra kasir
+                Add-on: {productsData?.summary?.totalQtyAddon ?? 0} • Retail: {productsData?.summary?.totalQtyRetail ?? 0}
               </div>
             </div>
 
@@ -1851,10 +1913,10 @@ export const FinancialReportView: React.FC = () => {
                 Omzet Penjualan Produk
               </div>
               <div className="text-xl font-black text-emerald-900 font-mono mt-1">
-                {formatRupiah(productsData?.summary?.totalRevenue ?? 0)}
+                {formatRupiah(productsData?.summary?.totalRevenue ?? productsData?.summary?.totalRevenueAddons ?? 0)}
               </div>
               <div className="text-[10.5px] text-emerald-700 mt-0.5">
-                Penerimaan kasir obat & alkes
+                Add-on &amp; Beli Obat/Alkes langsung
               </div>
             </div>
           </div>
@@ -1868,7 +1930,8 @@ export const FinancialReportView: React.FC = () => {
                   <th className="py-3 px-3.5">Nama Barang Medis / Obat</th>
                   <th className="py-3 px-3.5">Kategori</th>
                   <th className="py-3 px-3.5 text-center">Include Paket</th>
-                  <th className="py-3 px-3.5 text-center">Add-on Kasir</th>
+                  <th className="py-3 px-3.5 text-center">Add-on</th>
+                  <th className="py-3 px-3.5 text-center">Beli Langsung</th>
                   <th className="py-3 px-3.5 text-center font-bold">Total Terpotong</th>
                   <th className="py-3 px-3.5 text-right">Total Penjualan (Rp)</th>
                 </tr>
@@ -1876,7 +1939,7 @@ export const FinancialReportView: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {!productsData || !productsData.items || productsData.items.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-400 font-medium">
+                    <td colSpan={8} className="py-10 text-center text-slate-400 font-medium">
                       Belum ada data barang atau obat yang terdistribusi pada periode ini.
                     </td>
                   </tr>
@@ -1904,6 +1967,9 @@ export const FinancialReportView: React.FC = () => {
                       </td>
                       <td className="py-3 px-3.5 text-center font-mono font-medium text-sky-700">
                         {it.qtyAddon}
+                      </td>
+                      <td className="py-3 px-3.5 text-center font-mono font-medium text-teal-700">
+                        {it.qtyRetail ?? 0}
                       </td>
                       <td className="py-3 px-3.5 text-center font-mono font-black text-slate-900">
                         <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">

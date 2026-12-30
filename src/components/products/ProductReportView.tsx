@@ -49,6 +49,7 @@ interface ProductReportItem {
   currentStock: number;
   qtyIncluded: number;
   qtyAddon: number;
+  qtyRetail?: number;
   qtyManualOut?: number;
   qtyTotal: number;
   qtyDeducted?: number;
@@ -107,8 +108,10 @@ interface ProductReportSummary {
   totalQtyPending?: number;
   totalQtyIncluded: number;
   totalQtyAddon: number;
+  totalQtyRetail?: number;
   totalQtyManualOut?: number;
   totalRevenueAddons: number;
+  totalRevenueRetail?: number;
   totalProductHpp: number;
   totalGrossProfitAddons: number;
   totalTransactions?: number;
@@ -146,7 +149,7 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
 
   // Category & Distribution Filter State
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
-  const [selectedItemType, setSelectedItemType] = useState<'ALL' | 'INCLUDED' | 'ADDON' | 'MANUAL_OUT'>('ALL');
+  const [selectedItemType, setSelectedItemType] = useState<'ALL' | 'INCLUDED' | 'ADDON' | 'RETAIL_SALE' | 'MANUAL_OUT'>('ALL');
   const [stockStatus, setStockStatus] = useState<'ALL' | 'DEDUCTED' | 'PENDING'>('ALL');
   const [selectedPackageId, setSelectedPackageId] = useState<string>('ALL');
   const [packagesList, setPackagesList] = useState<{ id: number; name: string }[]>([]);
@@ -358,8 +361,10 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
       ['Total Pending Tindakan (Unit)', summary.totalQtyPending ?? 0],
       ['Qty Included Paket Sunat (Unit)', summary.totalQtyIncluded],
       ['Qty Add-on Berbayar Kasir (Unit)', summary.totalQtyAddon],
+      ['Qty Beli Obat/Alkes Langsung (Unit)', summary.totalQtyRetail ?? 0],
       ['Qty Mutasi Keluar Gudang (Unit)', summary.totalQtyManualOut ?? 0],
-      ['Total Omzet Penjualan Add-on (Rp)', maskVal(summary.totalRevenueAddons)],
+      ['Total Omzet Penjualan Add-on & Retail (Rp)', maskVal(summary.totalRevenueAddons)],
+      ['Omzet Khusus Beli Obat/Alkes Langsung (Rp)', maskVal(summary.totalRevenueRetail ?? 0)],
       ['Total Beban Modal HPP (Rp)', maskVal(summary.totalProductHpp)],
       ['Total Laba Kotor Add-on (Rp)', maskVal(summary.totalGrossProfitAddons)],
       ['Margin Laba Kotor Add-on (%)', canSeeFinancials ? `${marginPercentage}%` : 'Terkunci (Khusus Owner)'],
@@ -451,6 +456,8 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
           txn.category,
           txn.itemType === 'ADDON'
             ? 'Add-on Berbayar'
+            : txn.itemType === 'RETAIL_SALE'
+            ? 'Beli Obat / Alkes Langsung'
             : txn.itemType === 'MANUAL_OUT'
             ? 'Mutasi Keluar'
             : 'Included Paket',
@@ -945,6 +952,7 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
                 <option value="ALL">Semua Pengeluaran</option>
                 <option value="INCLUDED">Termasuk Paket (Included)</option>
                 <option value="ADDON">Penjualan Kasir (Add-on)</option>
+                <option value="RETAIL_SALE">Beli Obat / Alkes Langsung</option>
                 <option value="MANUAL_OUT">Mutasi Keluar Gudang</option>
               </select>
             </div>
@@ -1015,14 +1023,14 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
         {/* Pendapatan Penjualan Add-on */}
         <div className="bg-white p-4.5 rounded-2xl border border-sky-200 shadow-sm bg-gradient-to-br from-sky-50/50 to-white">
           <div className="flex items-center justify-between">
-            <p className="text-[11px] font-bold text-sky-800 uppercase tracking-wider">Penjualan Kasir (Add-on)</p>
+            <p className="text-[11px] font-bold text-sky-800 uppercase tracking-wider">Penjualan Add-on &amp; Obat/Alkes</p>
             <ShoppingBag className="w-5 h-5 text-sky-700" />
           </div>
           <h3 className="text-2xl font-black text-sky-950 mt-2">
             {formatMoney(summary.totalRevenueAddons)}
           </h3>
           <p className="text-[10.5px] text-sky-700 font-medium mt-1">
-            {summary.totalQtyAddon} unit produk tambahan terjual di kasir
+            Add-on: {summary.totalQtyAddon} unit • Retail: {summary.totalQtyRetail ?? 0} unit
           </p>
         </div>
 
@@ -1141,23 +1149,24 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
                   <th className="py-2.5 px-3">Nama Produk &amp; Kategori</th>
                   <th className="py-2.5 px-2 text-center">Qty Included</th>
                   <th className="py-2.5 px-2 text-center">Qty Add-on</th>
+                  <th className="py-2.5 px-2 text-center">Qty Retail</th>
                   <th className="py-2.5 px-2 text-center">Total Fisik</th>
                   <th className="py-2.5 px-3 text-right">Harga Modal / Jual</th>
-                  <th className="py-2.5 px-3 text-right">Total Omzet Add-on</th>
+                  <th className="py-2.5 px-3 text-right">Omzet Jual</th>
                   <th className="py-2.5 px-3 text-right">Total HPP Modal</th>
-                  <th className="py-2.5 px-3 text-right">Laba Add-on</th>
+                  <th className="py-2.5 px-3 text-right">Laba Produk</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium text-slate-700 print:divide-slate-300">
                 {isLoading ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-slate-400">
+                    <td colSpan={10} className="py-10 text-center text-slate-400">
                       <p className="text-xs font-bold">Menghubungkan ke Cloud SQL &amp; memproses data produk...</p>
                     </td>
                   </tr>
                 ) : filteredItems.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-slate-400">
+                    <td colSpan={10} className="py-10 text-center text-slate-400">
                       <Package className="w-8 h-8 mx-auto text-slate-300 mb-1" />
                       <p className="font-semibold text-slate-600">
                         Tidak ada aktivitas penjualan produk untuk periode &amp; filter yang dipilih
@@ -1210,6 +1219,12 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
                         </span>
                       </td>
 
+                      <td className="py-2.5 px-2 text-center">
+                        <span className="px-2 py-0.5 bg-teal-50 text-teal-800 border border-teal-200 rounded text-xs font-bold print:border-none print:bg-transparent print:text-black">
+                          {item.qtyRetail ?? 0} {item.unit}
+                        </span>
+                      </td>
+
                       <td className="py-2.5 px-2 text-center font-black text-slate-900 print:text-black">
                         {item.qtyTotal} {item.unit}
                       </td>
@@ -1252,6 +1267,9 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
                     </td>
                     <td className="py-3 px-2 text-center text-sky-800 print:text-black">
                       {summary.totalQtyAddon}
+                    </td>
+                    <td className="py-3 px-2 text-center text-teal-800 print:text-black">
+                      {summary.totalQtyRetail ?? 0}
                     </td>
                     <td className="py-3 px-2 text-center text-slate-900 print:text-black">
                       {summary.totalQtyDisbursed}
@@ -1381,12 +1399,20 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
                           className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                             txn.itemType === 'ADDON'
                               ? 'bg-sky-50 text-sky-800 border border-sky-200 print:border-none print:bg-transparent print:text-black'
+                              : txn.itemType === 'RETAIL_SALE'
+                              ? 'bg-teal-50 text-teal-800 border border-teal-200 print:border-none print:bg-transparent print:text-black'
                               : txn.itemType === 'MANUAL_OUT'
                               ? 'bg-amber-50 text-amber-900 border border-amber-200 print:border-none print:bg-transparent print:text-black'
                               : 'bg-emerald-50 text-emerald-800 border border-emerald-200 print:border-none print:bg-transparent print:text-black'
                           }`}
                         >
-                          {txn.itemType === 'ADDON' ? 'Add-on' : txn.itemType === 'MANUAL_OUT' ? '📦 Mutasi Keluar' : '🎁 Paket'}
+                          {txn.itemType === 'ADDON'
+                            ? 'Add-on'
+                            : txn.itemType === 'RETAIL_SALE'
+                            ? '🛒 Beli Langsung'
+                            : txn.itemType === 'MANUAL_OUT'
+                            ? '📦 Mutasi Keluar'
+                            : '🎁 Paket'}
                         </span>
                       </td>
 
@@ -1395,7 +1421,7 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
                       </td>
 
                       <td className="py-2.5 px-3 text-right text-slate-800 print:text-black">
-                        {txn.itemType === 'ADDON' ? (
+                        {txn.itemType === 'ADDON' || txn.itemType === 'RETAIL_SALE' ? (
                           `Rp ${txn.sellPrice.toLocaleString('id-ID')}`
                         ) : txn.itemType === 'MANUAL_OUT' ? (
                           <span className="text-amber-800 font-semibold text-[11px]">Operasional Klinik</span>
@@ -1405,7 +1431,7 @@ export const ProductReportView: React.FC<ProductReportViewProps> = ({ onNavigate
                       </td>
 
                       <td className="py-2.5 px-3 text-right font-bold text-sky-950 print:text-black">
-                        {txn.itemType === 'ADDON' ? (
+                        {txn.itemType === 'ADDON' || txn.itemType === 'RETAIL_SALE' ? (
                           `Rp ${txn.totalAmount.toLocaleString('id-ID')}`
                         ) : txn.itemType === 'MANUAL_OUT' ? (
                           <span className="text-amber-800 font-bold text-[11px]">Rp 0 (Mutasi)</span>

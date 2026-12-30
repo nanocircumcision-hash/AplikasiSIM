@@ -4601,7 +4601,14 @@ app.post('/api/retail-sales', requireAuth, async (req: AuthRequest, res) => {
 app.post('/api/retail-sales/:id/void', requireAuth, async (req: AuthRequest, res) => {
   await ensureRetailSalesTables();
   const role = String(req.user?.role || '').toLowerCase();
-  if (role !== 'owner' && role !== 'admin' && role !== 'super_admin' && role !== 'superadmin') {
+  if (
+    role !== 'owner' &&
+    role !== 'admin' &&
+    role !== 'super_admin' &&
+    role !== 'superadmin' &&
+    role !== 'super admin' &&
+    role !== 'master'
+  ) {
     return res.status(403).json({ error: 'Hanya Owner / Admin yang berwenang membatalkan (VOID) transaksi ini.' });
   }
   const saleId = Number(req.params.id);
@@ -11027,6 +11034,38 @@ app.get('/api/reports/dashboard', async (req, res) => {
       }
     }
 
+    // 2b. Standalone Retail Product Sales (Pembelian Obat / Alkes di Luar Tindakan)
+    await ensureRetailSalesTables();
+    const retailSalesDashRes = await pool.query(`SELECT * FROM retail_product_sales WHERE status = 'PAID'`);
+    const retailSaleItemsDashRes = await pool.query(`SELECT sale_id, cost_price_snapshot, quantity FROM retail_product_sale_items`);
+    const retailHppBySaleId = new Map<number, number>();
+    for (const it of retailSaleItemsDashRes.rows || []) {
+      const sid = Number(it.sale_id);
+      retailHppBySaleId.set(sid, (retailHppBySaleId.get(sid) || 0) + Number(it.cost_price_snapshot || 0) * Number(it.quantity || 0));
+    }
+    let retailRevenueToday = 0;
+    let retailRevenueMonth = 0;
+    let retailRevenueYear = 0;
+    let retailHppMonth = 0;
+    let retailSalesCountMonth = 0;
+    for (const rs of retailSalesDashRes.rows || []) {
+      const rsBranch = String(rs.branch_code || 'PUSAT').toUpperCase();
+      if (branchFilter && branchFilter !== 'ALL' && rsBranch !== branchFilter.toUpperCase()) continue;
+      const rsDate = String(rs.sale_date || '');
+      const rsMonth = rsDate.slice(0, 7);
+      const amt = Number(rs.total_amount || 0);
+      if (rsDate === today) retailRevenueToday += amt;
+      if (rsMonth === currentMonth) {
+        retailRevenueMonth += amt;
+        retailHppMonth += retailHppBySaleId.get(Number(rs.id)) || 0;
+        retailSalesCountMonth += 1;
+      }
+      if (rsMonth.startsWith(currentYear)) retailRevenueYear += amt;
+    }
+    revenueToday += retailRevenueToday;
+    revenueMonth += retailRevenueMonth;
+    revenueYear += retailRevenueYear;
+
     // 3. Operational Expenses (strictly aligned with accounting_period for monthly P&L)
     let allExpenses = await db.select().from(expenseTransactions).where(eq(expenseTransactions.status, 'PAID'));
     allExpenses = filterByBranch(allExpenses, branchFilter).filter(e => e.categoryName !== 'Fee Dokter Khitan');
@@ -11059,8 +11098,8 @@ app.get('/api/reports/dashboard', async (req, res) => {
     const monthPayrolls = allPayrolls.filter(p => p.periodMonth === currentMonth);
     const salariesMonthTotal = monthPayrolls.reduce((acc, p) => acc + Math.max(0, (p.netSalary || 0) - (p.patientFeeTotal || 0)), 0);
 
-    // 5. Net Profit Calculation = Recognized Revenue - Operational Expenses - Doctor Fees - Employee Fees - Salaries
-    const netProfitMonth = revenueMonth - expenseMonth - feeMonthTotal - employeeFeeMonthTotal - salariesMonthTotal;
+    // 5. Net Profit Calculation = Recognized Revenue (incl. retail sales) - Operational Expenses - Doctor Fees - Employee Fees - Salaries - Retail HPP
+    const netProfitMonth = revenueMonth - expenseMonth - feeMonthTotal - employeeFeeMonthTotal - salariesMonthTotal - retailHppMonth;
 
     // 6. Receivables (Total Piutang)
     const unpaidInvoices = allInvoicesAll.filter(inv => inv.status === 'UNPAID' || inv.status === 'PARTIAL');
@@ -11088,6 +11127,9 @@ app.get('/api/reports/dashboard', async (req, res) => {
         revenueToday,
         revenueMonth,
         revenueYear,
+        retailRevenueToday,
+        retailRevenueMonth,
+        retailSalesCountMonth,
         deferredDpMonth,
         deferredDpTotal,
         expenseToday,
@@ -11155,6 +11197,7 @@ app.get('/api/reports/profit-loss', async (req, res) => {
     };
 
     // Fetch all required datasets once
+    await ensureRetailSalesTables();
     const [
       allPaymentsRaw,
       allTxnItemsRaw,
@@ -11167,6 +11210,8 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       allInvoicesRaw,
       allBookingsRaw,
       allBranchesRaw,
+      allRetailSalesRes,
+      allRetailSaleItemsRes,
     ] = await Promise.all([
       db.select().from(payments),
       db.select().from(transactionItems),
@@ -11179,7 +11224,19 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       db.select().from(invoices),
       db.select().from(bookings),
       db.select().from(branches).orderBy(branches.id),
+      pool.query(`SELECT * FROM retail_product_sales WHERE status = 'PAID'`),
+      pool.query(`SELECT * FROM retail_product_sale_items`),
     ]);
+
+    const allRetailSalesRaw: any[] = allRetailSalesRes.rows || [];
+    const retailHppBySaleId = new Map<number, number>();
+    for (const it of allRetailSaleItemsRes.rows || []) {
+      const sid = Number(it.sale_id);
+      retailHppBySaleId.set(
+        sid,
+        (retailHppBySaleId.get(sid) || 0) + Number(it.cost_price_snapshot || 0) * Number(it.quantity || 0)
+      );
+    }
 
     const computePnlForScope = (scopeBranch: string) => {
       const matchBranch = (rowBranch?: string | null) => {
@@ -11256,7 +11313,7 @@ app.get('/api/reports/profit-loss', async (req, res) => {
         }
       }
 
-      const totalRevenue = recognizedPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
+      const procedureRevenue = recognizedPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
 
       // 2. Add-ons (Luar Paket) & Zero HPP untuk Paket Included
       // Aturan Bisnis:
@@ -11289,12 +11346,29 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       });
 
       const addonRevenueRaw = completedAddonItems.reduce((acc, i) => acc + (i.totalAmount || 0), 0);
-      const addonRevenue = Math.min(totalRevenue, addonRevenueRaw);
-      const packageRevenue = Math.max(0, totalRevenue - addonRevenue);
+      const addonRevenue = Math.min(procedureRevenue, addonRevenueRaw);
+      const packageRevenue = Math.max(0, procedureRevenue - addonRevenue);
 
       const addonHpp = completedAddonItems.reduce((acc, i) => acc + ((i.costPriceSnapshot || 0) * (i.quantity || 0)), 0);
       const includedHpp = 0; // Kebijakan HPP Paket Include = Rp 0
-      const productHppTotal = addonHpp;
+
+      // 2b. Penjualan Obat / Alkes Langsung (Beli Obat / Alkes di Luar Tindakan)
+      const periodRetailSales = allRetailSalesRaw.filter((rs: any) => {
+        if (!matchBranch(rs.branch_code)) return false;
+        const rsDate = String(rs.sale_date || '');
+        if (isAllTime) return true;
+        if (isFullMonthRange) return isMonthInPeriod(rsDate.slice(0, 7));
+        return isDateInPeriod(rsDate);
+      });
+      const retailSalesRevenue = periodRetailSales.reduce((acc: number, rs: any) => acc + Number(rs.total_amount || 0), 0);
+      const retailSalesCount = periodRetailSales.length;
+      const retailHpp = periodRetailSales.reduce(
+        (acc: number, rs: any) => acc + (retailHppBySaleId.get(Number(rs.id)) || 0),
+        0
+      );
+
+      const totalRevenue = procedureRevenue + retailSalesRevenue;
+      const productHppTotal = addonHpp + retailHpp;
 
       // 3. Operating Expenses (Disinkronkan ketat dengan accounting_period per bulan)
       const exps = allExpensesRaw.filter(e => {
@@ -11362,12 +11436,17 @@ app.get('/api/reports/profit-loss', async (req, res) => {
         completedProcs,
         scopedInvoices,
         recognizedPayments,
+        periodRetailSales,
         totalRevenue,
+        procedureRevenue,
         packageRevenue,
         addonRevenue,
+        retailSalesRevenue,
+        retailSalesCount,
         productHppTotal,
         includedHpp,
         addonHpp,
+        retailHpp,
         expenseByCategory,
         totalOperatingExpense,
         totalDoctorFee,
@@ -11448,6 +11527,16 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       }
     }
 
+    // Include standalone retail product sales in payment method totals so breakdown reconciles 100% with Total Revenue
+    const retailMethodCounts = { cash: 0, transfer: 0, qris: 0, debit: 0, other: 0 };
+    for (const rs of mainRes.periodRetailSales) {
+      const bucket = getMethodBucket(rs.payment_method);
+      const amt = Number(rs.total_amount || 0);
+      methodBuckets[bucket].amount += amt;
+      methodBuckets[bucket].trxCount += 1;
+      retailMethodCounts[bucket] += 1;
+    }
+
     const paidInvIdSet = new Set(mainRes.recognizedPayments.map(p => p.invoiceId));
     const periodInvoices = mainRes.scopedInvoices.filter(inv => {
       if (inv.status === 'CANCELLED' || inv.status === 'REFUNDED') return false;
@@ -11483,29 +11572,35 @@ app.get('/api/reports/profit-loss', async (req, res) => {
         amount: methodBuckets.cash.amount,
         patientCount: methodBuckets.cash.patients.size,
         transactionCount: methodBuckets.cash.trxCount,
+        retailCount: retailMethodCounts.cash,
       },
       transfer: {
         amount: methodBuckets.transfer.amount,
         patientCount: methodBuckets.transfer.patients.size,
         transactionCount: methodBuckets.transfer.trxCount,
+        retailCount: retailMethodCounts.transfer,
       },
       qris: {
         amount: methodBuckets.qris.amount,
         patientCount: methodBuckets.qris.patients.size,
         transactionCount: methodBuckets.qris.trxCount,
+        retailCount: retailMethodCounts.qris,
       },
       debit: {
         amount: methodBuckets.debit.amount,
         patientCount: methodBuckets.debit.patients.size,
         transactionCount: methodBuckets.debit.trxCount,
+        retailCount: retailMethodCounts.debit,
       },
       other: {
         amount: methodBuckets.other.amount,
         patientCount: methodBuckets.other.patients.size,
         transactionCount: methodBuckets.other.trxCount,
+        retailCount: retailMethodCounts.other,
       },
       totalPatients: allPayingPatients.size,
-      totalTransactions: mainRes.recognizedPayments.length,
+      totalRetailTransactions: mainRes.retailSalesCount,
+      totalTransactions: mainRes.recognizedPayments.length + mainRes.retailSalesCount,
     };
 
     const paymentStatusStats = {
@@ -11532,6 +11627,7 @@ app.get('/api/reports/profit-loss', async (req, res) => {
     for (const b of allBookingsRaw) if (b.branchCode) candidateBranchCodes.add(b.branchCode.toUpperCase());
     for (const e of allExpensesRaw) if (e.branchCode) candidateBranchCodes.add(e.branchCode.toUpperCase());
     for (const p of allPaymentsRaw) if (p.branchCode) candidateBranchCodes.add(p.branchCode.toUpperCase());
+    for (const rs of allRetailSalesRaw) if (rs.branch_code) candidateBranchCodes.add(String(rs.branch_code).toUpperCase());
     if (candidateBranchCodes.size === 0) candidateBranchCodes.add('PUSAT');
 
     // If user is locked to a specific branch (non-owner), only compute that branch in breakdown
@@ -11548,8 +11644,12 @@ app.get('/api/reports/profit-loss', async (req, res) => {
         branchName: branchNameMap.get(code) || (code === 'PUSAT' ? 'Klinik Pusat' : `Cabang ${code}`),
         completedProceduresCount: bRes.completedProcs.length,
         revenue: bRes.totalRevenue,
+        procedureRevenue: bRes.procedureRevenue,
         packageRevenue: bRes.packageRevenue,
         addonRevenue: bRes.addonRevenue,
+        retailSalesRevenue: bRes.retailSalesRevenue,
+        retailSalesCount: bRes.retailSalesCount,
+        retailHpp: bRes.retailHpp,
         doctorFees: bRes.totalDoctorFee,
         employeeFeesAndSalaries: bRes.employeeFeesAndSalaries,
         operatingExpenses: bRes.totalOperatingExpense,
@@ -11571,11 +11671,13 @@ app.get('/api/reports/profit-loss', async (req, res) => {
       summary: {
         completedProceduresCount: mainRes.completedProcs.length,
         totalProceduresCount: mainRes.scopedProcs.length,
+        retailSalesCount: mainRes.retailSalesCount,
       },
       revenue: {
         total: mainRes.totalRevenue,
         circumcision: mainRes.packageRevenue,
         products: mainRes.addonRevenue,
+        retailSales: mainRes.retailSalesRevenue,
         other: 0,
       },
       deferredDpStats: mainRes.deferredDpStats,
@@ -11592,6 +11694,7 @@ app.get('/api/reports/profit-loss', async (req, res) => {
         totalProductHpp: mainRes.productHppTotal,
         includedProductHpp: mainRes.includedHpp,
         addonProductHpp: mainRes.addonHpp,
+        retailProductHpp: mainRes.retailHpp,
       },
       expenses: {
         doctorFees: mainRes.totalDoctorFee,
@@ -11634,6 +11737,7 @@ app.get('/api/reports/expenses-monthly', async (req, res) => {
       return `${indoMonths[idx]} ${y}`;
     };
 
+    await ensureRetailSalesTables();
     const [
       allPaymentsRaw,
       allTxnItemsRaw,
@@ -11644,6 +11748,8 @@ app.get('/api/reports/expenses-monthly', async (req, res) => {
       allProcsRaw,
       allInvoicesRaw,
       allBookingsRaw,
+      allRetailSalesRes,
+      allRetailSaleItemsRes,
     ] = await Promise.all([
       db.select().from(payments),
       db.select().from(transactionItems),
@@ -11654,7 +11760,18 @@ app.get('/api/reports/expenses-monthly', async (req, res) => {
       db.select().from(circumcisionProcedures),
       db.select().from(invoices),
       db.select().from(bookings),
+      pool.query(`SELECT * FROM retail_product_sales WHERE status = 'PAID'`),
+      pool.query(`SELECT * FROM retail_product_sale_items`),
     ]);
+
+    const retailHppBySaleId = new Map<number, number>();
+    for (const it of allRetailSaleItemsRes.rows || []) {
+      const sid = Number(it.sale_id);
+      retailHppBySaleId.set(
+        sid,
+        (retailHppBySaleId.get(sid) || 0) + Number(it.cost_price_snapshot || 0) * Number(it.quantity || 0)
+      );
+    }
 
     const scopedBookings = filterByBranch(allBookingsRaw, branchFilter);
     const scopedProcs = filterByBranch(allProcsRaw, branchFilter);
@@ -11756,6 +11873,21 @@ app.get('/api/reports/expenses-monthly', async (req, res) => {
       }
     }
 
+    // 3b. Standalone Retail Product Sales (Beli Obat / Alkes) revenue & HPP per month
+    const retailRevByMonth: Record<string, number> = {};
+    const retailHppByMonth: Record<string, number> = {};
+    const retailCountByMonth: Record<string, number> = {};
+    for (const rs of allRetailSalesRes.rows || []) {
+      if (!matchBranch(rs.branch_code)) continue;
+      const ym = String(rs.sale_date || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        monthSet.add(ym);
+        retailRevByMonth[ym] = (retailRevByMonth[ym] || 0) + Number(rs.total_amount || 0);
+        retailHppByMonth[ym] = (retailHppByMonth[ym] || 0) + (retailHppBySaleId.get(Number(rs.id)) || 0);
+        retailCountByMonth[ym] = (retailCountByMonth[ym] || 0) + 1;
+      }
+    }
+
     // 4. Operational Expenses strictly classified by accounting_period (YYYY-MM)
     const opExpByMonth: Record<string, {
       total: number;
@@ -11823,16 +11955,20 @@ app.get('/api/reports/expenses-monthly', async (req, res) => {
     });
 
     const months = filteredMonths.map(ym => {
-      const monthlyRevenue = revByMonth[ym] || 0;
-      const addonRevenue = Math.min(monthlyRevenue, addonRevByMonth[ym] || 0);
-      const packageRevenue = Math.max(0, monthlyRevenue - addonRevenue);
+      const procedureRevenue = revByMonth[ym] || 0;
+      const retailSalesRevenue = retailRevByMonth[ym] || 0;
+      const retailSalesCount = retailCountByMonth[ym] || 0;
+      const retailHpp = retailHppByMonth[ym] || 0;
+      const monthlyRevenue = procedureRevenue + retailSalesRevenue;
+      const addonRevenue = Math.min(procedureRevenue, addonRevByMonth[ym] || 0);
+      const packageRevenue = Math.max(0, procedureRevenue - addonRevenue);
       const addonHpp = addonHppByMonth[ym] || 0;
       const expBucket = opExpByMonth[ym] || { total: 0, count: 0, categories: {}, doctorFeeExpenseAmount: 0, doctorFeeExpenseCount: 0 };
       const operatingExpense = expBucket.total;
       const doctorFees = docFeeByMonth[ym] || 0;
       const employeeFeesAndSalaries = empFeeAndSalaryByMonth[ym] || 0;
       const revenueAfterOperatingExpense = monthlyRevenue - operatingExpense;
-      const totalAllBeban = operatingExpense + doctorFees + employeeFeesAndSalaries + addonHpp;
+      const totalAllBeban = operatingExpense + doctorFees + employeeFeesAndSalaries + addonHpp + retailHpp;
       const netProfit = monthlyRevenue - totalAllBeban;
 
       const categoryBreakdown = Object.entries(expBucket.categories)
@@ -11848,8 +11984,12 @@ app.get('/api/reports/expenses-monthly', async (req, res) => {
         monthLabel: formatMonthLabel(ym),
         completedProceduresCount: procCountByMonth[ym] || 0,
         monthlyRevenue,
+        procedureRevenue,
         packageRevenue,
         addonRevenue,
+        retailSalesRevenue,
+        retailSalesCount,
+        retailHpp,
         deferredDpAmount: deferredDpByMonth[ym] || 0,
         operatingExpense,
         expenseCount: expBucket.count,
@@ -11869,6 +12009,9 @@ app.get('/api/reports/expenses-monthly', async (req, res) => {
       (acc, m) => {
         acc.completedProceduresCount += m.completedProceduresCount;
         acc.monthlyRevenue += m.monthlyRevenue;
+        acc.retailSalesRevenue += m.retailSalesRevenue;
+        acc.retailSalesCount += m.retailSalesCount;
+        acc.retailHpp += m.retailHpp;
         acc.deferredDpAmount += m.deferredDpAmount;
         acc.operatingExpense += m.operatingExpense;
         acc.expenseCount += m.expenseCount;
@@ -11883,6 +12026,9 @@ app.get('/api/reports/expenses-monthly', async (req, res) => {
       {
         completedProceduresCount: 0,
         monthlyRevenue: 0,
+        retailSalesRevenue: 0,
+        retailSalesCount: 0,
+        retailHpp: 0,
         deferredDpAmount: 0,
         operatingExpense: 0,
         expenseCount: 0,
@@ -11945,12 +12091,14 @@ app.get('/api/reports/products', async (req, res) => {
       currentStock: number;
       qtyIncluded: number;
       qtyAddon: number;
+      qtyRetail: number;
       qtyManualOut: number;
       qtyTotal: number;
       qtyDeducted: number;
       qtyPending: number;
       totalRevenue: number;
       totalCost: number;
+      paidItemsCost: number;
       estimatedProfit: number;
     }> = {};
 
@@ -11978,12 +12126,14 @@ app.get('/api/reports/products', async (req, res) => {
         currentStock: p.stock,
         qtyIncluded: 0,
         qtyAddon: 0,
+        qtyRetail: 0,
         qtyManualOut: 0,
         qtyTotal: 0,
         qtyDeducted: 0,
         qtyPending: 0,
         totalRevenue: 0,
         totalCost: 0,
+        paidItemsCost: 0,
         estimatedProfit: 0,
       };
     }
@@ -12077,6 +12227,7 @@ app.get('/api/reports/products', async (req, res) => {
       if (category && category !== 'ALL' && item.category !== category) continue;
       if (itemType === 'INCLUDED' && item.itemType !== 'INCLUDED') continue;
       if (itemType === 'ADDON' && item.itemType !== 'ADDON') continue;
+      if (itemType === 'RETAIL_SALE') continue;
       if (itemType === 'MANUAL_OUT') continue; // Only manual stock out in this mode
       if (productId && item.productId !== Number(productId)) continue;
 
@@ -12088,6 +12239,7 @@ app.get('/api/reports/products', async (req, res) => {
         } else {
           rep.qtyAddon += item.quantity;
           rep.totalRevenue += item.totalAmount;
+          rep.paidItemsCost += (item.costPriceSnapshot * item.quantity);
         }
         rep.qtyTotal += item.quantity;
         if (item.isStockDeducted) {
@@ -12148,12 +12300,137 @@ app.get('/api/reports/products', async (req, res) => {
       });
     }
 
-    // 2. Accumulate manual operational stock outflows (Mutasi Keluar, Kerusakan, Kadaluwarsa, Pemakaian)
+    // 1b. Accumulate standalone retail sales (Beli Obat / Alkes di Luar Tindakan)
+    await ensureRetailSalesTables();
+    const retailSalesForProdRes = await pool.query(`
+      SELECT
+        i.id AS item_id,
+        i.sale_id,
+        i.product_id,
+        i.product_sku,
+        i.product_name,
+        i.category,
+        i.quantity,
+        i.cost_price_snapshot,
+        i.sell_price_snapshot,
+        i.total_amount AS line_total,
+        s.sale_number,
+        s.sale_date,
+        s.buyer_type,
+        s.buyer_name,
+        s.patient_rm,
+        s.subtotal AS sale_subtotal,
+        s.discount AS sale_discount,
+        s.total_amount AS sale_total,
+        s.payment_method,
+        s.branch_code,
+        s.notes,
+        s.sold_by,
+        s.created_at AS sale_created_at
+      FROM retail_product_sale_items i
+      INNER JOIN retail_product_sales s ON s.id = i.sale_id
+      WHERE s.status = 'PAID'
+      ORDER BY s.sale_date DESC, i.id DESC
+    `);
+
+    let retailTotalRevenueForSummary = 0;
+    let retailTotalCostForSummary = 0;
+    let retailTotalQtyForSummary = 0;
+
+    if (!itemType || itemType === 'ALL' || itemType === 'RETAIL_SALE') {
+      for (const rs of retailSalesForProdRes.rows || []) {
+        const rsBranch = String(rs.branch_code || 'PUSAT').toUpperCase();
+        if (branchFilter !== 'ALL' && rsBranch !== branchFilter.toUpperCase()) continue;
+        if (packageId && packageId !== 'ALL') continue; // Standalone sales aren't tied to a circumcision package
+        if (stockStatus === 'PENDING') continue; // Retail sales always deduct stock immediately
+
+        const rsDate = String(rs.sale_date || '');
+        if (startDate && typeof startDate === 'string' && startDate.trim() !== '') {
+          if (rsDate < startDate.trim()) continue;
+        }
+        if (endDate && typeof endDate === 'string' && endDate.trim() !== '') {
+          if (rsDate > endDate.trim()) continue;
+        }
+
+        const pid = Number(rs.product_id);
+        if (category && category !== 'ALL' && rs.category !== category) continue;
+        if (productId && pid !== Number(productId)) continue;
+
+        const qty = Number(rs.quantity || 0);
+        const unitCost = Number(rs.cost_price_snapshot || 0);
+        const unitSell = Number(rs.sell_price_snapshot || 0);
+        const lineTotal = Number(rs.line_total || 0);
+        const saleSubtotal = Number(rs.sale_subtotal || 0);
+        const saleDiscount = Number(rs.sale_discount || 0);
+        const allocatedDiscount = saleSubtotal > 0 && saleDiscount > 0
+          ? Math.round((lineTotal / saleSubtotal) * saleDiscount)
+          : 0;
+        const netLineRevenue = Math.max(0, lineTotal - allocatedDiscount);
+        const lineCost = unitCost * qty;
+
+        retailTotalRevenueForSummary += netLineRevenue;
+        retailTotalCostForSummary += lineCost;
+        retailTotalQtyForSummary += qty;
+
+        if (reportMap[pid]) {
+          const rep = reportMap[pid];
+          rep.qtyRetail += qty;
+          rep.qtyTotal += qty;
+          rep.qtyDeducted += qty;
+          rep.totalRevenue += netLineRevenue;
+          rep.totalCost += lineCost;
+          rep.paidItemsCost += lineCost;
+        }
+
+        const prod = productMap.get(pid);
+        const meta = parseProductMetadata(prod || { name: rs.product_name, sku: rs.product_sku, category: rs.category, notes: rs.notes });
+        let rsSize = meta.size;
+        if (!rsSize) {
+          const m = ((rs.product_name || '') + ' ' + (rs.product_sku || '')).match(/\b(XS|XL|S|M|L)\b/i);
+          if (m) rsSize = m[1].toUpperCase();
+        }
+        const isCelanaRs = rs.category === 'CELANA_SUNAT' || (rs.product_name || '').toLowerCase().includes('celana');
+        if (isCelanaRs && !rsSize) rsSize = 'M';
+
+        transactionRecords.push({
+          id: `retail-${rs.item_id}`,
+          date: rsDate,
+          bookingId: null,
+          bookingNumber: rs.sale_number,
+          invoiceNumber: rs.sale_number,
+          patientName: `${rs.buyer_name}${rs.patient_rm ? ` (${rs.patient_rm})` : ''}`,
+          patientAge: '-',
+          packageId: null,
+          packageName: 'Beli Obat / Alkes Langsung',
+          patientCategory: rs.buyer_type === 'EXISTING_PATIENT' ? 'Pasien Terdaftar (Retail)' : 'Pembeli Umum (Retail)',
+          packageDetail: `Pembayaran: ${rs.payment_method || 'CASH'}`,
+          productId: pid,
+          productSku: rs.product_sku || prod?.sku || '-',
+          productName: rs.product_name || prod?.name || '-',
+          category: rs.category || prod?.category || 'LAINNYA',
+          size: rsSize || null,
+          itemType: 'RETAIL_SALE',
+          quantity: qty,
+          unit: prod?.unit || 'pcs',
+          costPrice: unitCost,
+          sellPrice: unitSell,
+          discountAmount: allocatedDiscount,
+          totalAmount: netLineRevenue,
+          isStockDeducted: true,
+          deductedAt: rs.sale_created_at || rsDate,
+          notes: rs.notes || `Penjualan langsung di luar tindakan (${rs.payment_method || 'CASH'})`,
+          performedBy: rs.sold_by || 'Staff Kasir',
+        });
+      }
+    }
+
+    // 2. Accumulate manual operational stock outflows (exclude PROCEDURE_INCLUDED, TRANSACTION_ADDON, and RETAIL_SALE)
     if (!itemType || itemType === 'ALL' || itemType === 'MANUAL_OUT') {
       const manualOutMovements = allMovements.filter(m => 
         m.movementType === 'OUT' && 
         m.referenceType !== 'PROCEDURE_INCLUDED' && 
-        m.referenceType !== 'TRANSACTION_ADDON'
+        m.referenceType !== 'TRANSACTION_ADDON' &&
+        m.referenceType !== 'RETAIL_SALE'
       );
 
       for (const m of manualOutMovements) {
@@ -12242,16 +12519,16 @@ app.get('/api/reports/products', async (req, res) => {
       return bId - aId;
     });
 
-    // Calculate profit per product
+    // Calculate profit per product (accurate snapshot cost for Add-on + Retail Sales)
     for (const key of Object.keys(reportMap)) {
       const rep = reportMap[Number(key)];
-      rep.estimatedProfit = rep.totalRevenue - (rep.qtyAddon * rep.costPrice);
+      rep.estimatedProfit = rep.totalRevenue - rep.paidItemsCost;
     }
 
     const items = Object.values(reportMap);
 
     // Group breakdown by package
-    const packageBreakdownMap: Record<string, { packageName: string; qtyTotal: number; qtyIncluded: number; qtyAddon: number; qtyManualOut: number }> = {};
+    const packageBreakdownMap: Record<string, { packageName: string; qtyTotal: number; qtyIncluded: number; qtyAddon: number; qtyRetail: number; qtyManualOut: number }> = {};
     for (const rec of transactionRecords) {
       const pName = rec.packageName || 'Lainnya';
       if (!packageBreakdownMap[pName]) {
@@ -12260,6 +12537,7 @@ app.get('/api/reports/products', async (req, res) => {
           qtyTotal: 0,
           qtyIncluded: 0,
           qtyAddon: 0,
+          qtyRetail: 0,
           qtyManualOut: 0,
         };
       }
@@ -12268,6 +12546,8 @@ app.get('/api/reports/products', async (req, res) => {
         packageBreakdownMap[pName].qtyIncluded += rec.quantity;
       } else if (rec.itemType === 'ADDON') {
         packageBreakdownMap[pName].qtyAddon += rec.quantity;
+      } else if (rec.itemType === 'RETAIL_SALE') {
+        packageBreakdownMap[pName].qtyRetail += rec.quantity;
       } else {
         packageBreakdownMap[pName].qtyManualOut += rec.quantity;
       }
@@ -12280,8 +12560,13 @@ app.get('/api/reports/products', async (req, res) => {
       totalQtyPending: items.reduce((acc, i) => acc + i.qtyPending, 0),
       totalQtyIncluded: items.reduce((acc, i) => acc + i.qtyIncluded, 0),
       totalQtyAddon: items.reduce((acc, i) => acc + i.qtyAddon, 0),
+      totalQtyRetail: items.reduce((acc, i) => acc + (i.qtyRetail || 0), 0),
       totalQtyManualOut: items.reduce((acc, i) => acc + (i.qtyManualOut || 0), 0),
+      totalRevenue: items.reduce((acc, i) => acc + i.totalRevenue, 0),
       totalRevenueAddons: items.reduce((acc, i) => acc + i.totalRevenue, 0),
+      totalRevenueRetail: retailTotalRevenueForSummary,
+      totalCostRetail: retailTotalCostForSummary,
+      totalQtyRetailSummary: retailTotalQtyForSummary,
       totalProductHpp: items.reduce((acc, i) => acc + i.totalCost, 0),
       totalGrossProfitAddons: items.reduce((acc, i) => acc + i.estimatedProfit, 0),
       totalTransactions: transactionRecords.length,

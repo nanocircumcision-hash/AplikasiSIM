@@ -109,10 +109,14 @@ export const StandaloneProductSaleModal: React.FC<StandaloneProductSaleModalProp
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [receiptSale, setReceiptSale] = useState<RetailSaleRecord | null>(null);
 
+  const roleLower = String(currentUser?.role || '').toLowerCase();
   const isAdminOrOwner =
-    currentUser?.role === 'owner' ||
-    currentUser?.role === 'admin' ||
-    currentUser?.role === 'super_admin';
+    roleLower === 'owner' ||
+    roleLower === 'admin' ||
+    roleLower === 'super_admin' ||
+    roleLower === 'superadmin' ||
+    roleLower === 'super admin' ||
+    roleLower === 'master';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -163,6 +167,10 @@ export const StandaloneProductSaleModal: React.FC<StandaloneProductSaleModalProp
     return products
       .filter((p) => p.isActive)
       .filter((p) => {
+        if (!activeBranchCode || activeBranchCode === 'ALL') return true;
+        return String(p.branchCode || 'PUSAT').toUpperCase() === activeBranchCode.toUpperCase();
+      })
+      .filter((p) => {
         const cat = String(p.category || '').toUpperCase();
         const name = String(p.name || '').toLowerCase();
         if (productCategoryFilter === 'OBAT') {
@@ -186,7 +194,7 @@ export const StandaloneProductSaleModal: React.FC<StandaloneProductSaleModalProp
         if (!q) return true;
         return (p.name || '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q);
       });
-  }, [products, productCategoryFilter, productSearch]);
+  }, [products, productCategoryFilter, productSearch, activeBranchCode]);
 
   const subtotal = useMemo(() => cart.reduce((acc, item) => acc + item.sellPrice * item.quantity, 0), [cart]);
   const cleanDiscount = Math.max(0, Math.min(subtotal, Number(discount || 0)));
