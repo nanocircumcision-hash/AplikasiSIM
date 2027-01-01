@@ -641,7 +641,7 @@ export const DoctorsAndStaffTab: React.FC = () => {
                           <DollarSign className="w-3 h-3 text-sky-600" /> Fee Pasien Reguler:
                         </span>
                         <span className="font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded border border-sky-200/60 font-mono">
-                          {formatRupiah(person.regulerFee || 250000)} / pasien
+                          {formatRupiah(person.regulerFee ?? 250000)} / pasien
                         </span>
                       </div>
                       <div className="flex justify-between items-center text-[11px]">
@@ -649,7 +649,7 @@ export const DoctorsAndStaffTab: React.FC = () => {
                           <Award className="w-3 h-3 text-amber-600" /> Fee Pasien VIP:
                         </span>
                         <span className="font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200/60 font-mono">
-                          {formatRupiah(person.vipFee || 350000)} / pasien
+                          {formatRupiah(person.vipFee ?? 350000)} / pasien
                         </span>
                       </div>
                     </div>

@@ -329,16 +329,18 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
       ? Number(customPkgRule.feeAmount) 
       : (isVip ? docMasterVipFee : docMasterRegFee);
 
-    // 4. Tambahan jika ada kondisi kasus khusus (GEMUK, ABK, DEWASA)
+    // 4. Tambahan jika ada kondisi kasus khusus (GEMUK, ABK, DEWASA) dan fee dasar dokter > 0
     let conditionSurcharge = 0;
-    if (currentCond !== 'STANDAR') {
+    if (currentCond !== 'STANDAR' && baseDoctorFee > 0) {
       const m = currentMethod.toLowerCase();
       const matchCondRule = doctorMethodFees.find(r => {
+        if (r.doctorId) return false;
         const rm = (r.methodName || '').toLowerCase();
         const matchName = rm === m || (m.includes('glans') && rm.includes('glans')) || (m.includes('nano') && rm.includes('nano')) || rm.includes(m) || m.includes(rm);
         return matchName && r.patientCondition === currentCond;
       });
       const matchStandarRule = doctorMethodFees.find(r => {
+        if (r.doctorId) return false;
         const rm = (r.methodName || '').toLowerCase();
         const matchName = rm === m || (m.includes('glans') && rm.includes('glans')) || (m.includes('nano') && rm.includes('nano')) || rm.includes(m) || m.includes(rm);
         return matchName && r.patientCondition === 'STANDAR';

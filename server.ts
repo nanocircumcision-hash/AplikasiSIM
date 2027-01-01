@@ -699,7 +699,7 @@ async function seedInitialData() {
 
         // Sinkronkan transaksi fee dokter berstatus PENDING dengan fee master dokter yang berlaku
         const allDocsForSync = await db.select().from(doctors);
-        const allFeeRules = await db.select().from(doctorFeeRules).where(eq(doctorFeeRules.isActive, true));
+        const allFeeRules = await db.select().from(doctorFeeRules).where(eq(doctorFeeRules.isActive, true)).orderBy(desc(doctorFeeRules.id));
         for (const d of allDocsForSync) {
           const docRules = allFeeRules.filter(f => f.doctorId === d.id);
           const vipRule = docRules.find(f => f.patientCategoryId === 2);
@@ -710,7 +710,8 @@ async function seedInitialData() {
             UPDATE "doctor_fee_transactions"
             SET "fee_amount" = $1
             WHERE "doctor_id" = $2 
-              AND "status" = 'PENDING' 
+              AND "status" = 'PENDING'
+              AND "fee_type" != 'MANUAL_ADDITIONAL'
               AND ("service_type" = 'VIP' OR "patient_category_id" = 2)
               AND ("patient_condition" = 'STANDAR' OR "patient_condition" IS NULL)
           `, [docVip, d.id]);
@@ -718,7 +719,8 @@ async function seedInitialData() {
             UPDATE "doctor_fee_transactions"
             SET "fee_amount" = $1
             WHERE "doctor_id" = $2 
-              AND "status" = 'PENDING' 
+              AND "status" = 'PENDING'
+              AND "fee_type" != 'MANUAL_ADDITIONAL'
               AND ("service_type" = 'REGULER' OR "patient_category_id" = 1 OR "patient_category_id" IS NULL)
               AND ("patient_condition" = 'STANDAR' OR "patient_condition" IS NULL)
           `, [docReg, d.id]);
@@ -1911,6 +1913,12 @@ async function syncBranchCodesAcrossTables() {
   }
 }
 
+function parseNonNegativeFee(val: unknown, fallback: number): number {
+  if (val === undefined || val === null || String(val).trim() === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
+}
+
 // Helper untuk menghitung fee dokter per tindakan berdasarkan data Master Dokter & Nakes
 async function calculateDoctorMethodFee(params: {
   doctorId: number;
@@ -1922,33 +1930,17 @@ async function calculateDoctorMethodFee(params: {
   notes?: string;
   fallbackPackageId?: number;
 }) {
-  const { doctorId, isVip = false, patientAgeYears = 0 } = params;
+  const { doctorId, isVip = false } = params;
   const rawMethod = (params.methodType || '').trim();
   const rawCond = (params.patientCondition || '').toUpperCase().trim();
-  const combinedText = `${rawMethod} ${rawCond} ${params.preConditionNotes || ''} ${params.notes || ''}`.toLowerCase();
 
-  // 1. Tentukan Kondisi Pasien (GEMUK, ABK, DEWASA, atau STANDAR)
+  // 1. Tentukan Kondisi Pasien hanya dari field patientCondition eksplisit (hindari salah deteksi dari teks bebas/catatan)
   let condition: 'STANDAR' | 'GEMUK' | 'ABK' | 'DEWASA' = 'STANDAR';
-  if (rawCond === 'GEMUK' || combinedText.includes('gemuk') || combinedText.includes('obesitas') || combinedText.includes('buried') || combinedText.includes('mikropenis')) {
-    condition = 'GEMUK';
-  } else if (rawCond === 'ABK' || combinedText.includes('abk') || combinedText.includes('autis') || combinedText.includes('kebutuhan khusus') || combinedText.includes('hiperaktif')) {
-    condition = 'ABK';
-  } else if (rawCond === 'DEWASA' || combinedText.includes('dewasa') || patientAgeYears >= 18) {
-    condition = 'DEWASA';
+  if (rawCond === 'GEMUK' || rawCond === 'ABK' || rawCond === 'DEWASA') {
+    condition = rawCond;
   }
 
-  // 2. Ambil data dokter dari master doctors
-  let targetDoc: any = null;
-  if (doctorId) {
-    try {
-      const docRes = await db.select().from(doctors).where(eq(doctors.id, doctorId));
-      if (docRes.length > 0) targetDoc = docRes[0];
-    } catch (e) {
-      console.warn('Notice loading doctor in calculateDoctorMethodFee:', e);
-    }
-  }
-
-  // 3. Cek apakah ada doctorFeeRules custom untuk dokter dan paket ini
+  // 2. Cek apakah ada doctorFeeRules custom terbaru untuk dokter dan paket ini
   let specificDocFee: number | null = null;
   if (doctorId && params.fallbackPackageId) {
     try {
@@ -1957,14 +1949,14 @@ async function calculateDoctorMethodFee(params: {
         eq(doctorFeeRules.packageId, params.fallbackPackageId),
         eq(doctorFeeRules.patientCategoryId, isVip ? 2 : 1),
         eq(doctorFeeRules.isActive, true)
-      ));
+      )).orderBy(desc(doctorFeeRules.id));
       if (feeRules.length > 0) {
         specificDocFee = feeRules[0].feeAmount;
       }
     } catch {}
   }
 
-  // Fee master dokter dari menu Dokter & Nakes (doctorFeeRules)
+  // Fee master dokter dari menu Dokter & Nakes (doctorFeeRules terbaru)
   let docMasterFee = isVip ? 350000 : 250000;
   if (doctorId) {
     try {
@@ -1972,7 +1964,7 @@ async function calculateDoctorMethodFee(params: {
         eq(doctorFeeRules.doctorId, doctorId),
         eq(doctorFeeRules.patientCategoryId, isVip ? 2 : 1),
         eq(doctorFeeRules.isActive, true)
-      ));
+      )).orderBy(desc(doctorFeeRules.id));
       if (docRules.length > 0) {
         docMasterFee = docRules[0].feeAmount;
       }
@@ -1981,10 +1973,12 @@ async function calculateDoctorMethodFee(params: {
 
   const baseDoctorFee = specificDocFee !== null ? specificDocFee : docMasterFee;
 
-  // 4. Ambil seluruh aturan fee metode yang aktif untuk menghitung surcharge kasus khusus jika bukan STANDAR
+  // 3. Ambil seluruh aturan fee metode yang aktif untuk menghitung surcharge kasus khusus jika bukan STANDAR
   let rules: any[] = [];
   try {
-    rules = await db.select().from(doctorMethodFeeRules).where(eq(doctorMethodFeeRules.isActive, true));
+    rules = await db.select().from(doctorMethodFeeRules)
+      .where(eq(doctorMethodFeeRules.isActive, true))
+      .orderBy(desc(doctorMethodFeeRules.id));
   } catch (err) {
     console.warn('Notice loading doctorMethodFeeRules:', err);
   }
@@ -2013,24 +2007,23 @@ async function calculateDoctorMethodFee(params: {
   };
 
   // Cek apakah ada aturan yang spesifik didedikasikan untuk dokter ini (r.doctorId === doctorId)
-  let specificDocMethodRule = rules.find(r => r.doctorId === doctorId && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
+  const specificDocMethodRule = rules.find(r => r.doctorId === doctorId && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
 
   let finalFeeAmount = baseDoctorFee;
   let resolvedMethodName = rawMethod || 'Metode Khitan Modern';
 
   if (specificDocMethodRule) {
     finalFeeAmount = isVip ? specificDocMethodRule.vipFee : specificDocMethodRule.regulerFee;
-    resolvedMethodName = specificDocMethodRule.methodName;
-  } else if (condition !== 'STANDAR') {
-    // Tambahkan surcharge kondisi khusus (GEMUK, ABK, DEWASA) jika ada
-    const condRule = rules.find(r => matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
-    const stdRule = rules.find(r => matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR');
+    resolvedMethodName = rawMethod || specificDocMethodRule.methodName;
+  } else if (condition !== 'STANDAR' && baseDoctorFee > 0) {
+    // Tambahkan surcharge kondisi khusus hanya bila fee dasar dokter > 0 (dokter ber-fee Rp 0 tetap Rp 0)
+    const condRule = rules.find(r => (r.doctorId === null || r.doctorId === 0) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
+    const stdRule = rules.find(r => (r.doctorId === null || r.doctorId === 0) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR');
     if (condRule && stdRule) {
       const cFee = isVip ? condRule.vipFee : condRule.regulerFee;
       const sFee = isVip ? stdRule.vipFee : stdRule.regulerFee;
       const surcharge = Math.max(0, cFee - sFee);
       finalFeeAmount = baseDoctorFee + surcharge;
-      resolvedMethodName = condRule.methodName;
     }
   }
 
@@ -2088,6 +2081,7 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
         patientAgeYears: pat?.ageYears,
         preConditionNotes: preCond,
         notes: proc.procedureNotes || bk?.notes || '',
+        fallbackPackageId: pkgId,
       });
 
       const standardFee = feeCalc.feeAmount;
@@ -2131,7 +2125,7 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
         createdCount++;
       } else {
         for (const ef of existingFees) {
-          if (ef.status === 'CANCELLED') {
+          if (ef.status === 'CANCELLED' || ef.feeType === 'MANUAL_ADDITIONAL') {
             continue;
           }
           let needUpdate = false;
@@ -5891,7 +5885,7 @@ app.get('/api/doctors', async (req, res) => {
     docs = filterByBranch(docs, branchFilter);
 
     const schedules = await db.select().from(doctorSchedules).where(eq(doctorSchedules.isActive, true));
-    const feeRules = await db.select().from(doctorFeeRules).where(eq(doctorFeeRules.isActive, true));
+    const feeRules = await db.select().from(doctorFeeRules).where(eq(doctorFeeRules.isActive, true)).orderBy(desc(doctorFeeRules.id));
 
     const enriched = docs.map(doc => {
       const docRules = feeRules.filter(f => f.doctorId === doc.id);
@@ -5969,8 +5963,8 @@ app.post('/api/doctors', requireAuth, async (req: AuthRequest, res) => {
 
     const newDocId = inserted[0].id;
     const allPkgs = await db.select().from(circumcisionPackages);
-    const regFeeVal = Number(regulerFee) >= 0 ? Number(regulerFee) : 250000;
-    const vipFeeVal = Number(vipFee) >= 0 ? Number(vipFee) : 350000;
+    const regFeeVal = parseNonNegativeFee(regulerFee, 250000);
+    const vipFeeVal = parseNonNegativeFee(vipFee, 350000);
     const today = new Date().toISOString().split('T')[0];
 
     for (const pkg of allPkgs) {
@@ -6030,16 +6024,20 @@ app.post('/api/doctors/:id/fee-settings', requireAuth, async (req: AuthRequest, 
       .set({ isActive: false })
       .where(eq(doctorFeeRules.doctorId, doctorId));
 
-    const regFee = Number(regulerFee) >= 0 ? Number(regulerFee) : 250000;
-    const vFee = Number(vipFee) >= 0 ? Number(vipFee) : 350000;
+    const regFee = parseNonNegativeFee(regulerFee, 250000);
+    const vFee = parseNonNegativeFee(vipFee, 350000);
 
     const pkgFeeMap = new Map<number, { regulerFee?: number; vipFee?: number }>();
     if (Array.isArray(packageFees)) {
       for (const pf of packageFees) {
         if (pf && pf.packageId) {
           pkgFeeMap.set(Number(pf.packageId), {
-            regulerFee: pf.regulerFee !== undefined ? Number(pf.regulerFee) : undefined,
-            vipFee: pf.vipFee !== undefined ? Number(pf.vipFee) : undefined,
+            regulerFee: pf.regulerFee !== undefined && pf.regulerFee !== null && String(pf.regulerFee).trim() !== ''
+              ? parseNonNegativeFee(pf.regulerFee, regFee)
+              : undefined,
+            vipFee: pf.vipFee !== undefined && pf.vipFee !== null && String(pf.vipFee).trim() !== ''
+              ? parseNonNegativeFee(pf.vipFee, vFee)
+              : undefined,
           });
         }
       }
@@ -6047,8 +6045,8 @@ app.post('/api/doctors/:id/fee-settings', requireAuth, async (req: AuthRequest, 
 
     for (const pkg of allPkgs) {
       const custom = pkgFeeMap.get(pkg.id);
-      const pkgRegFee = (custom?.regulerFee !== undefined && custom.regulerFee >= 0) ? custom.regulerFee : regFee;
-      const pkgVipFee = (custom?.vipFee !== undefined && custom.vipFee >= 0) ? custom.vipFee : vFee;
+      const pkgRegFee = custom?.regulerFee !== undefined ? custom.regulerFee : regFee;
+      const pkgVipFee = custom?.vipFee !== undefined ? custom.vipFee : vFee;
 
       await db.insert(doctorFeeRules).values({
         doctorId,
@@ -6180,8 +6178,13 @@ app.put('/api/doctors/:id', requireAuth, async (req: AuthRequest, res) => {
     if (req.body.regulerFee !== undefined || req.body.vipFee !== undefined) {
       const allPkgs = await db.select().from(circumcisionPackages);
       const today = new Date().toISOString().split('T')[0];
-      const newRegFee = Number(req.body.regulerFee) >= 0 ? Number(req.body.regulerFee) : 250000;
-      const newVipFee = Number(req.body.vipFee) >= 0 ? Number(req.body.vipFee) : 350000;
+      const existingDocRules = await db.select().from(doctorFeeRules)
+        .where(and(eq(doctorFeeRules.doctorId, doctorId), eq(doctorFeeRules.isActive, true)))
+        .orderBy(desc(doctorFeeRules.id));
+      const prevReg = existingDocRules.find(r => r.patientCategoryId === 1)?.feeAmount ?? 250000;
+      const prevVip = existingDocRules.find(r => r.patientCategoryId === 2)?.feeAmount ?? 350000;
+      const newRegFee = parseNonNegativeFee(req.body.regulerFee, prevReg);
+      const newVipFee = parseNonNegativeFee(req.body.vipFee, prevVip);
 
       await db.update(doctorFeeRules).set({ isActive: false }).where(eq(doctorFeeRules.doctorId, doctorId));
 
@@ -6204,16 +6207,8 @@ app.put('/api/doctors/:id', requireAuth, async (req: AuthRequest, res) => {
         });
       }
 
-      // Sync existing PENDING fees for this doctor
-      const pendingFees = await db.select().from(doctorFeeTransactions)
-        .where(and(eq(doctorFeeTransactions.doctorId, doctorId), eq(doctorFeeTransactions.status, 'PENDING')));
-      for (const pf of pendingFees) {
-        const isVip = pf.patientCategoryId === 2;
-        const newAmt = isVip ? newVipFee : newRegFee;
-        if (pf.feeAmount !== newAmt) {
-          await db.update(doctorFeeTransactions).set({ feeAmount: newAmt }).where(eq(doctorFeeTransactions.id, pf.id));
-        }
-      }
+      // Gunakan fungsi sinkronisasi tunggal agar PENDING selalu konsisten & tidak menimpa bonus manual
+      await syncDoctorFeesWithReports(doctorId);
       changeLogs.push(`Fee Dokter: Reguler=Rp ${newRegFee.toLocaleString('id-ID')}, VIP=Rp ${newVipFee.toLocaleString('id-ID')}`);
     }
 
@@ -9500,6 +9495,7 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
       patientAgeYears: patient?.ageYears,
       preConditionNotes: preCondition || proc.preCondition,
       notes: procedureNotes || proc.procedureNotes || '',
+      fallbackPackageId: booking.packageId,
     });
 
     const feeAmount = feeCalc.feeAmount;
@@ -10620,8 +10616,8 @@ app.post('/api/doctor-method-fees', requireAuth, async (req: AuthRequest, res) =
       methodId: methodId ? Number(methodId) : null,
       methodName: methodName.trim(),
       patientCondition: (patientCondition || 'STANDAR').toUpperCase().trim(),
-      regulerFee: Number(regulerFee) || 250000,
-      vipFee: Number(vipFee) || 350000,
+      regulerFee: parseNonNegativeFee(regulerFee, 250000),
+      vipFee: parseNonNegativeFee(vipFee, 350000),
       description: description?.trim() || null,
       isActive: isActive !== undefined ? Boolean(isActive) : true,
     }).returning();
@@ -10654,8 +10650,8 @@ app.put('/api/doctor-method-fees/:id', requireAuth, async (req: AuthRequest, res
     if (methodId !== undefined) updateData.methodId = methodId ? Number(methodId) : null;
     if (methodName !== undefined) updateData.methodName = methodName.trim();
     if (patientCondition !== undefined) updateData.patientCondition = patientCondition.toUpperCase().trim();
-    if (regulerFee !== undefined) updateData.regulerFee = Number(regulerFee);
-    if (vipFee !== undefined) updateData.vipFee = Number(vipFee);
+    if (regulerFee !== undefined) updateData.regulerFee = parseNonNegativeFee(regulerFee, existing[0].regulerFee);
+    if (vipFee !== undefined) updateData.vipFee = parseNonNegativeFee(vipFee, existing[0].vipFee);
     if (description !== undefined) updateData.description = description ? description.trim() : null;
     if (isActive !== undefined) updateData.isActive = Boolean(isActive);
 
@@ -10709,8 +10705,8 @@ app.post('/api/doctor-method-fees/batch', requireAuth, async (req: AuthRequest, 
       if (r.id) {
         // Update
         await db.update(doctorMethodFeeRules).set({
-          regulerFee: Number(r.regulerFee) || 0,
-          vipFee: Number(r.vipFee) || 0,
+          regulerFee: parseNonNegativeFee(r.regulerFee, 0),
+          vipFee: parseNonNegativeFee(r.vipFee, 0),
           patientCondition: (r.patientCondition || 'STANDAR').toUpperCase(),
           description: r.description || null,
           isActive: r.isActive !== undefined ? Boolean(r.isActive) : true,
@@ -10723,8 +10719,8 @@ app.post('/api/doctor-method-fees/batch', requireAuth, async (req: AuthRequest, 
           doctorId: r.doctorId && r.doctorId !== 'ALL' ? Number(r.doctorId) : null,
           methodName: r.methodName.trim(),
           patientCondition: (r.patientCondition || 'STANDAR').toUpperCase(),
-          regulerFee: Number(r.regulerFee) || 250000,
-          vipFee: Number(r.vipFee) || 350000,
+          regulerFee: parseNonNegativeFee(r.regulerFee, 250000),
+          vipFee: parseNonNegativeFee(r.vipFee, 350000),
           description: r.description || null,
           isActive: true,
         });

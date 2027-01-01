@@ -45,7 +45,7 @@ export const CircumcisionMasterView: React.FC<CircumcisionMasterViewProps> = ({ 
     if (existingRule && typeof existingRule.feeAmount === 'number') {
       setFeeNominal(existingRule.feeAmount);
     } else {
-      setFeeNominal(feeCategoryId === 2 ? (doc.vipFee || 350000) : (doc.regulerFee || 250000));
+      setFeeNominal(feeCategoryId === 2 ? (doc.vipFee ?? 350000) : (doc.regulerFee ?? 250000));
     }
   }, [editingDoctorId, feePackageId, feeCategoryId, doctors]);
 
@@ -67,8 +67,8 @@ export const CircumcisionMasterView: React.FC<CircumcisionMasterViewProps> = ({ 
       if (applyToAllPackages && doc) {
         // Terapkan ke semua paket khitan dokter ini
         const isVip = feeCategoryId === 2;
-        const regVal = isVip ? (doc.regulerFee || 250000) : feeNominal;
-        const vipVal = isVip ? feeNominal : (doc.vipFee || 350000);
+        const regVal = isVip ? (doc.regulerFee ?? 250000) : feeNominal;
+        const vipVal = isVip ? feeNominal : (doc.vipFee ?? 350000);
 
         const res = await saveDoctorFeeSettings(editingDoctorId, {
           regulerFee: regVal,

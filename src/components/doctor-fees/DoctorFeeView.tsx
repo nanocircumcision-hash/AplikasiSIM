@@ -615,8 +615,8 @@ export const DoctorFeeView: React.FC = () => {
   const handleRateInputChange = (ruleId: number, field: 'regulerFee' | 'vipFee' | 'description', value: any) => {
     setEditedRates(prev => {
       const current = prev[ruleId] || {
-        regulerFee: doctorMethodFees.find(r => r.id === ruleId)?.regulerFee || 250000,
-        vipFee: doctorMethodFees.find(r => r.id === ruleId)?.vipFee || 350000,
+        regulerFee: doctorMethodFees.find(r => r.id === ruleId)?.regulerFee ?? 250000,
+        vipFee: doctorMethodFees.find(r => r.id === ruleId)?.vipFee ?? 350000,
         description: doctorMethodFees.find(r => r.id === ruleId)?.description || '',
       };
       return {

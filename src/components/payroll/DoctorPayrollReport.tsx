@@ -99,9 +99,11 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
     regulerCount: number;
     regulerTotal: number;
     regulerRate: number;
+    regulerTiers: Array<{ rate: number; count: number; total: number }>;
     vipCount: number;
     vipTotal: number;
     vipRate: number;
+    vipTiers: Array<{ rate: number; count: number; total: number }>;
     manualCount?: number;
     manualTotal?: number;
     manualFees?: DoctorFeeTransaction[];
@@ -208,17 +210,34 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
       const docVipFees = procedureFees.filter(isFeeVip);
       const docRegulerFees = procedureFees.filter(f => !isFeeVip(f));
 
+      const groupByExactRate = (list: DoctorFeeTransaction[]) => {
+        const map = new Map<number, { rate: number; count: number; total: number }>();
+        list.forEach(f => {
+          const rate = Number(f.feeAmount) || 0;
+          const prev = map.get(rate);
+          if (prev) {
+            prev.count += 1;
+            prev.total += rate;
+          } else {
+            map.set(rate, { rate, count: 1, total: rate });
+          }
+        });
+        return Array.from(map.values()).sort((a, b) => a.rate - b.rate);
+      };
+
+      const vipTiers = groupByExactRate(docVipFees);
       const vipCount = docVipFees.length;
       const vipTotal = docVipFees.reduce((sum, f) => sum + f.feeAmount, 0);
-      const vipFeePerPatient = vipCount > 0 
-        ? Math.round(vipTotal / vipCount) 
-        : (doc.vipFee ?? 350000);
+      const vipFeePerPatient = vipTiers.length === 1
+        ? vipTiers[0].rate
+        : (vipCount === 0 ? (doc.vipFee ?? 350000) : vipTiers[0].rate);
 
+      const regulerTiers = groupByExactRate(docRegulerFees);
       const regulerCount = docRegulerFees.length;
       const regulerTotal = docRegulerFees.reduce((sum, f) => sum + f.feeAmount, 0);
-      const regulerFeePerPatient = regulerCount > 0 
-        ? Math.round(regulerTotal / regulerCount) 
-        : (doc.regulerFee ?? 250000);
+      const regulerFeePerPatient = regulerTiers.length === 1
+        ? regulerTiers[0].rate
+        : (regulerCount === 0 ? (doc.regulerFee ?? 250000) : regulerTiers[0].rate);
 
       // Fee Tambahan Manual breakdown
       const manualCount = manualFees.length;
@@ -254,9 +273,11 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
         regulerCount,
         regulerTotal,
         regulerFeePerPatient,
+        regulerTiers,
         vipCount,
         vipTotal,
         vipFeePerPatient,
+        vipTiers,
         manualCount,
         manualTotal,
         pendingCount: pendingFees.length,
@@ -466,9 +487,11 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
       regulerCount: docSummary.regulerCount,
       regulerTotal: docSummary.regulerTotal,
       regulerRate: docSummary.regulerFeePerPatient,
+      regulerTiers: docSummary.regulerTiers || [],
       vipCount: docSummary.vipCount,
       vipTotal: docSummary.vipTotal,
       vipRate: docSummary.vipFeePerPatient,
+      vipTiers: docSummary.vipTiers || [],
       manualCount: docSummary.manualCount || 0,
       manualTotal: docSummary.manualTotal || 0,
       manualFees: docSummary.manualFees || [],
@@ -806,9 +829,19 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                           </span>
                         </div>
                         <div className="flex items-baseline justify-between gap-3 pt-1 border-t border-sky-200/60">
-                          <span className="text-xs font-semibold text-sky-900/80 tabular-nums whitespace-nowrap">
-                            {summary.regulerCount} × {formatRupiah(summary.regulerFeePerPatient)}
-                          </span>
+                          {summary.regulerTiers && summary.regulerTiers.length > 1 ? (
+                            <div className="flex flex-col gap-0.5 text-[11px] font-semibold text-sky-900/80 tabular-nums">
+                              {summary.regulerTiers.map(tier => (
+                                <span key={tier.rate} className="whitespace-nowrap">
+                                  {tier.count} × {formatRupiah(tier.rate)}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-xs font-semibold text-sky-900/80 tabular-nums whitespace-nowrap">
+                              {summary.regulerCount} × {formatRupiah(summary.regulerFeePerPatient)}
+                            </span>
+                          )}
                           <span className="text-base font-black text-sky-950 font-mono tabular-nums whitespace-nowrap">
                             {formatRupiah(summary.regulerTotal)}
                           </span>
@@ -826,9 +859,19 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                           </span>
                         </div>
                         <div className="flex items-baseline justify-between gap-3 pt-1 border-t border-amber-200/60">
-                          <span className="text-xs font-semibold text-amber-900/80 tabular-nums whitespace-nowrap">
-                            {summary.vipCount} × {formatRupiah(summary.vipFeePerPatient)}
-                          </span>
+                          {summary.vipTiers && summary.vipTiers.length > 1 ? (
+                            <div className="flex flex-col gap-0.5 text-[11px] font-semibold text-amber-900/80 tabular-nums">
+                              {summary.vipTiers.map(tier => (
+                                <span key={tier.rate} className="whitespace-nowrap">
+                                  {tier.count} × {formatRupiah(tier.rate)}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-xs font-semibold text-amber-900/80 tabular-nums whitespace-nowrap">
+                              {summary.vipCount} × {formatRupiah(summary.vipFeePerPatient)}
+                            </span>
+                          )}
                           <span className="text-base font-black text-amber-950 font-mono tabular-nums whitespace-nowrap">
                             {formatRupiah(summary.vipTotal)}
                           </span>
@@ -1327,79 +1370,126 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
-                      {/* Pasien Reguler */}
-                      <tr>
-                        <td className="py-3 px-3.5 text-center text-slate-400 font-bold">1</td>
-                        <td className="py-3 px-3.5">
-                          <div className="font-bold text-slate-900">Pasien Khitan Reguler</div>
-                          <div className="text-[10px] text-slate-400">Tindakan khitan paket reguler / standar</div>
-                        </td>
-                        <td className="py-3 px-3.5 text-center">
-                          <span className="inline-block px-2.5 py-1 bg-sky-50 text-sky-800 border border-sky-200 rounded-md font-bold font-mono text-xs">
-                            {slipDoctor.regulerCount} Pasien
-                          </span>
-                        </td>
-                        <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-700">
-                          {formatRupiah(slipDoctor.regulerRate)}
-                        </td>
-                        <td className="py-3 px-3.5 text-right font-mono font-bold text-slate-900">
-                          {formatRupiah(slipDoctor.regulerTotal)}
-                        </td>
-                      </tr>
+                      {(() => {
+                        let rowNo = 0;
+                        const regTiers = slipDoctor.regulerTiers.length > 0
+                          ? slipDoctor.regulerTiers
+                          : [{ rate: slipDoctor.regulerRate, count: slipDoctor.regulerCount, total: slipDoctor.regulerTotal }];
+                        const vipTiers = slipDoctor.vipTiers.length > 0
+                          ? slipDoctor.vipTiers
+                          : [{ rate: slipDoctor.vipRate, count: slipDoctor.vipCount, total: slipDoctor.vipTotal }];
 
-                      {/* Pasien VIP */}
-                      <tr>
-                        <td className="py-3 px-3.5 text-center text-slate-400 font-bold">2</td>
-                        <td className="py-3 px-3.5">
-                          <div className="font-bold text-amber-950 flex items-center gap-1.5">
-                            <span>👑 Pasien Khitan VIP</span>
-                            <span className="text-[9px] px-1.5 py-0.2 bg-amber-100 text-amber-900 rounded font-black border border-amber-200 uppercase">
-                              VIP
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-slate-400">Tindakan khitan paket eksklusif VIP modern</div>
-                        </td>
-                        <td className="py-3 px-3.5 text-center">
-                          <span className="inline-block px-2.5 py-1 bg-amber-50 text-amber-900 border border-amber-200 rounded-md font-bold font-mono text-xs">
-                            {slipDoctor.vipCount} Pasien
-                          </span>
-                        </td>
-                        <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-700">
-                          {formatRupiah(slipDoctor.vipRate)}
-                        </td>
-                        <td className="py-3 px-3.5 text-right font-mono font-bold text-amber-950">
-                          {formatRupiah(slipDoctor.vipTotal)}
-                        </td>
-                      </tr>
+                        return (
+                          <>
+                            {/* Pasien Reguler (dirinci per tarif aktual tanpa rata-rata) */}
+                            {regTiers.map((tier, idx) => {
+                              rowNo += 1;
+                              return (
+                                <tr key={`reg-${tier.rate}-${idx}`}>
+                                  <td className="py-3 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
+                                  <td className="py-3 px-3.5">
+                                    <div className="font-bold text-slate-900">
+                                      Pasien Khitan Reguler
+                                      {regTiers.length > 1 && (
+                                        <span className="ml-1.5 text-[10px] font-semibold text-sky-700">
+                                          (Tarif {formatRupiah(tier.rate)})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      {regTiers.length > 1
+                                        ? 'Rincian tarif aktual tindakan khitan reguler'
+                                        : 'Tindakan khitan paket reguler / standar'}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-center">
+                                    <span className="inline-block px-2.5 py-1 bg-sky-50 text-sky-800 border border-sky-200 rounded-md font-bold font-mono text-xs">
+                                      {tier.count} Pasien
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-700">
+                                    {formatRupiah(tier.rate)}
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right font-mono font-bold text-slate-900">
+                                    {formatRupiah(tier.total)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
 
-                      {/* Fee Tambahan Manual jika ada */}
-                      {(slipDoctor.manualTotal || 0) > 0 && (
-                        <tr>
-                          <td className="py-3 px-3.5 text-center text-slate-400 font-bold">3</td>
-                          <td className="py-3 px-3.5">
-                            <div className="font-bold text-purple-950 flex items-center gap-1.5">
-                              <span>✨ Fee Tambahan / Insentif Manual</span>
-                              <span className="text-[9px] px-1.5 py-0.2 bg-purple-100 text-purple-900 rounded font-black border border-purple-200 uppercase">
-                                BONUS
-                              </span>
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              {slipDoctor.manualFees?.map(f => f.title || 'Fee Tambahan').join(', ') || 'Insentif / bonus tindakan'}
-                            </div>
-                          </td>
-                          <td className="py-3 px-3.5 text-center">
-                            <span className="inline-block px-2.5 py-1 bg-purple-50 text-purple-900 border border-purple-200 rounded-md font-bold font-mono text-xs">
-                              {slipDoctor.manualCount || 1} Item
-                            </span>
-                          </td>
-                          <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-400 text-[11px]">
-                            -
-                          </td>
-                          <td className="py-3 px-3.5 text-right font-mono font-bold text-purple-950">
-                            {formatRupiah(slipDoctor.manualTotal || 0)}
-                          </td>
-                        </tr>
-                      )}
+                            {/* Pasien VIP (dirinci per tarif aktual tanpa rata-rata) */}
+                            {vipTiers.map((tier, idx) => {
+                              rowNo += 1;
+                              return (
+                                <tr key={`vip-${tier.rate}-${idx}`}>
+                                  <td className="py-3 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
+                                  <td className="py-3 px-3.5">
+                                    <div className="font-bold text-amber-950 flex items-center gap-1.5 flex-wrap">
+                                      <span>👑 Pasien Khitan VIP</span>
+                                      <span className="text-[9px] px-1.5 py-0.2 bg-amber-100 text-amber-900 rounded font-black border border-amber-200 uppercase">
+                                        VIP
+                                      </span>
+                                      {vipTiers.length > 1 && (
+                                        <span className="text-[10px] font-semibold text-amber-800">
+                                          (Tarif {formatRupiah(tier.rate)})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      {vipTiers.length > 1
+                                        ? 'Rincian tarif aktual tindakan khitan VIP'
+                                        : 'Tindakan khitan paket eksklusif VIP modern'}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-center">
+                                    <span className="inline-block px-2.5 py-1 bg-amber-50 text-amber-900 border border-amber-200 rounded-md font-bold font-mono text-xs">
+                                      {tier.count} Pasien
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-700">
+                                    {formatRupiah(tier.rate)}
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right font-mono font-bold text-amber-950">
+                                    {formatRupiah(tier.total)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+
+                            {/* Fee Tambahan Manual jika ada */}
+                            {(slipDoctor.manualTotal || 0) > 0 && (() => {
+                              rowNo += 1;
+                              return (
+                                <tr>
+                                  <td className="py-3 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
+                                  <td className="py-3 px-3.5">
+                                    <div className="font-bold text-purple-950 flex items-center gap-1.5">
+                                      <span>✨ Fee Tambahan / Insentif Manual</span>
+                                      <span className="text-[9px] px-1.5 py-0.2 bg-purple-100 text-purple-900 rounded font-black border border-purple-200 uppercase">
+                                        BONUS
+                                      </span>
+                                    </div>
+                                    <div className="text-[10px] text-slate-500">
+                                      {slipDoctor.manualFees?.map(f => f.title || 'Fee Tambahan').join(', ') || 'Insentif / bonus tindakan'}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-center">
+                                    <span className="inline-block px-2.5 py-1 bg-purple-50 text-purple-900 border border-purple-200 rounded-md font-bold font-mono text-xs">
+                                      {slipDoctor.manualCount || 1} Item
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-400 text-[11px]">
+                                    -
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right font-mono font-bold text-purple-950">
+                                    {formatRupiah(slipDoctor.manualTotal || 0)}
+                                  </td>
+                                </tr>
+                              );
+                            })()}
+                          </>
+                        );
+                      })()}
                     </tbody>
                     <tfoot className="bg-slate-50 font-black border-t-2 border-slate-300 text-xs">
                       <tr>
