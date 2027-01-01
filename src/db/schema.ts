@@ -67,6 +67,7 @@ export const patients = pgTable('patients', {
   heightCm: text('height_cm'),
   allergies: text('allergies'),
   notes: text('notes'),
+  specialNotes: text('special_notes'),
   guardianId: integer('guardian_id').references(() => guardians.id).notNull(),
   branchCode: text('branch_code').default('PUSAT'), // 'PUSAT' | 'CABANG-01' | 'CABANG-02'
   isActive: boolean('is_active').notNull().default(true),
@@ -252,6 +253,7 @@ export const circumcisionProcedures = pgTable('circumcision_procedures', {
   checklistData: text('checklist_data'), // JSON string of 8 checklist items
   branchCode: text('branch_code').default('PUSAT'),
   createdAt: timestamp('created_at').defaultNow(),
+  startedAt: timestamp('started_at'),
   completedAt: timestamp('completed_at'),
 });
 
@@ -303,6 +305,8 @@ export const invoices = pgTable('invoices', {
   voidReason: text('void_reason'),
   voidedAt: timestamp('voided_at'),
   voidedBy: text('voided_by'),
+  cashierStaffId: integer('cashier_staff_id'),
+  cashierStaffName: text('cashier_staff_name'),
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
 });
@@ -349,6 +353,7 @@ export const doctorFeeTransactions = pgTable('doctor_fee_transactions', {
   status: text('status').notNull().default('PENDING'), // PENDING | APPROVED | PAID | CANCELLED
   approvedAt: timestamp('approved_at'),
   paidAt: timestamp('paid_at'),
+  paidDate: text('paid_date'),
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
 });
@@ -531,11 +536,11 @@ export const employeeFeeTransactions = pgTable('employee_fee_transactions', {
   feeNumber: text('fee_number').notNull().unique(), // EFEE-20260903-0001
   employeeId: integer('employee_id').references(() => employees.id).notNull(),
   employeeName: text('employee_name').notNull(),
-  patientId: integer('patient_id').references(() => patients.id).notNull(),
-  patientRm: text('patient_rm').notNull(),
-  patientName: text('patient_name').notNull(),
-  bookingId: integer('booking_id').references(() => bookings.id).notNull(),
-  procedureId: integer('procedure_id').references(() => circumcisionProcedures.id).notNull(),
+  patientId: integer('patient_id').references(() => patients.id),
+  patientRm: text('patient_rm'),
+  patientName: text('patient_name'),
+  bookingId: integer('booking_id').references(() => bookings.id),
+  procedureId: integer('procedure_id').references(() => circumcisionProcedures.id),
   procedureDate: text('procedure_date').notNull(),
   feeAmount: integer('fee_amount').notNull(),
   branchCode: text('branch_code').default('PUSAT'), // 'PUSAT' | 'CABANG-01' | 'CABANG-02'
@@ -591,6 +596,46 @@ export const employeeOvertimes = pgTable('employee_overtimes', {
   reason: text('reason'),
   branchCode: text('branch_code').default('PUSAT'),
   recordedBy: text('recorded_by').notNull().default('Admin'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 33. Retail Product Sales Table (Penjualan Obat / Alkes Standalone di Luar Tindakan)
+export const retailProductSales = pgTable('retail_product_sales', {
+  id: serial('id').primaryKey(),
+  saleNumber: text('sale_number').notNull().unique(),
+  saleDate: text('sale_date').notNull(),
+  saleTime: text('sale_time').notNull(),
+  buyerType: text('buyer_type').notNull().default('WALK_IN'),
+  patientId: integer('patient_id'),
+  patientRm: text('patient_rm'),
+  buyerName: text('buyer_name').notNull(),
+  buyerPhone: text('buyer_phone'),
+  subtotal: integer('subtotal').notNull().default(0),
+  discount: integer('discount').notNull().default(0),
+  totalAmount: integer('total_amount').notNull().default(0),
+  paymentMethod: text('payment_method').notNull().default('CASH'),
+  status: text('status').notNull().default('PAID'),
+  branchCode: text('branch_code').default('PUSAT'),
+  notes: text('notes'),
+  soldBy: text('sold_by').default('Staff Kasir'),
+  voidReason: text('void_reason'),
+  voidedAt: timestamp('voided_at'),
+  voidedBy: text('voided_by'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 34. Retail Product Sale Items Table (Detail Item Penjualan Obat / Alkes Standalone)
+export const retailProductSaleItems = pgTable('retail_product_sale_items', {
+  id: serial('id').primaryKey(),
+  saleId: integer('sale_id').references(() => retailProductSales.id, { onDelete: 'cascade' }).notNull(),
+  productId: integer('product_id').notNull(),
+  productSku: text('product_sku').notNull(),
+  productName: text('product_name').notNull(),
+  category: text('category').notNull(),
+  quantity: integer('quantity').notNull().default(1),
+  costPriceSnapshot: integer('cost_price_snapshot').notNull().default(0),
+  sellPriceSnapshot: integer('sell_price_snapshot').notNull().default(0),
+  totalAmount: integer('total_amount').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow(),
 });
 
@@ -782,5 +827,17 @@ export const payrollsRelations = relations(payrolls, ({ one, many }) => ({
   }),
   feeDetails: many(employeeFeeTransactions),
 }));
+
+export const retailProductSalesRelations = relations(retailProductSales, ({ many }) => ({
+  items: many(retailProductSaleItems),
+}));
+
+export const retailProductSaleItemsRelations = relations(retailProductSaleItems, ({ one }) => ({
+  sale: one(retailProductSales, {
+    fields: [retailProductSaleItems.saleId],
+    references: [retailProductSales.id],
+  }),
+}));
+
 
 

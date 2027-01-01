@@ -104,6 +104,15 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
     vipTotal: number;
     vipRate: number;
     vipTiers: Array<{ rate: number; count: number; total: number }>;
+    detailedItems: Array<{
+      key: string;
+      methodLabel: string;
+      conditionLabel: string;
+      isVip: boolean;
+      count: number;
+      rate: number;
+      total: number;
+    }>;
     manualCount?: number;
     manualTotal?: number;
     manualFees?: DoctorFeeTransaction[];
@@ -131,6 +140,43 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
     const name = (f.categoryName || '').toUpperCase();
     const pkg = (f.packageName || '').toUpperCase();
     return code.includes('VIP') || name.includes('VIP') || pkg.includes('VIP');
+  };
+
+  // Helper to extract clean method and patient condition label for detailed slip rows
+  const getProcedureMethodAndCondition = (f: DoctorFeeTransaction) => {
+    const rawSource = (f.methodName || f.packageName || 'Tindakan Khitan').trim();
+    const lowerSource = `${f.methodName || ''} ${f.packageName || ''}`.toLowerCase();
+    const rawCond = (f.patientCondition || '').toUpperCase().trim();
+
+    let methodLabel = rawSource.replace(/^metode\s+(tindakan\s+)?/i, '').trim() || 'Tindakan Khitan';
+    if (lowerSource.includes('bipolar') || lowerSource.includes('glans') || lowerSource.includes('pensealer')) {
+      methodLabel = 'Glanspro Bipolar Pensealer';
+    } else if (lowerSource.includes('nano') && (lowerSource.includes('klem') || lowerSource.includes('klemp'))) {
+      methodLabel = 'Nano Klemp';
+    } else if (lowerSource.includes('laser') || lowerSource.includes('cauter')) {
+      methodLabel = 'Laser CO2 / Cauter Presisi';
+    }
+
+    let conditionLabel = 'Standar';
+    if (rawCond === 'GEMUK') {
+      conditionLabel = 'Gemuk';
+    } else if (rawCond === 'ABK') {
+      conditionLabel = 'ABK';
+    } else if (rawCond === 'REMAJA') {
+      conditionLabel = 'Remaja';
+    } else if (rawCond === 'DEWASA') {
+      conditionLabel = lowerSource.includes('remaja') ? 'Remaja' : 'Dewasa';
+    } else if (lowerSource.includes('gemuk') || lowerSource.includes('obesitas')) {
+      conditionLabel = 'Gemuk';
+    } else if (lowerSource.includes('abk')) {
+      conditionLabel = 'ABK';
+    } else if (lowerSource.includes('remaja')) {
+      conditionLabel = 'Remaja';
+    } else if (lowerSource.includes('dewasa')) {
+      conditionLabel = 'Dewasa';
+    }
+
+    return { methodLabel, conditionLabel };
   };
 
   // Download PDF handler
@@ -191,11 +237,25 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
   const totalRegulerPatients = regulerPeriodFees.length;
   const totalRegulerFee = regulerPeriodFees.reduce((sum, f) => sum + f.feeAmount, 0);
 
-  // Group by doctor with VIP and Reguler breakdown
+  // Group by doctor with VIP and Reguler breakdown (termasuk dokter lintas cabang yang memiliki fee di periode ini)
   const doctorSummaries = useMemo(() => {
-    const docs = selectedDoctorId === 'ALL' 
-      ? doctors 
-      : doctors.filter(d => String(d.id) === selectedDoctorId);
+    const doctorById = new Map<number, any>();
+    doctors.forEach(d => doctorById.set(d.id, d));
+    periodFees.forEach(f => {
+      if (!doctorById.has(f.doctorId)) {
+        doctorById.set(f.doctorId, {
+          id: f.doctorId,
+          name: f.doctorName || `Dokter #${f.doctorId}`,
+          specialty: 'Dokter Operator Khitan',
+          vipFee: 350000,
+          regulerFee: 250000,
+        });
+      }
+    });
+    const allDocs = Array.from(doctorById.values());
+    const docs = selectedDoctorId === 'ALL'
+      ? allDocs
+      : allDocs.filter(d => String(d.id) === selectedDoctorId);
 
     return docs.map(doc => {
       const docFees = periodFees.filter(f => f.doctorId === doc.id);
@@ -262,6 +322,53 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
         packageBreakdown[pkgName].total += f.feeAmount;
       });
 
+      // Rincian detail per Metode + Kondisi + Kategori (VIP/Reguler) + Tarif Aktual
+      const conditionOrder: Record<string, number> = {
+        Standar: 0,
+        Gemuk: 1,
+        Remaja: 2,
+        Dewasa: 3,
+        ABK: 4,
+      };
+      const detailedMap = new Map<string, {
+        key: string;
+        methodLabel: string;
+        conditionLabel: string;
+        isVip: boolean;
+        count: number;
+        rate: number;
+        total: number;
+      }>();
+      procedureFees.forEach(f => {
+        const isVip = isFeeVip(f);
+        const { methodLabel, conditionLabel } = getProcedureMethodAndCondition(f);
+        const rate = Number(f.feeAmount) || 0;
+        const key = `${methodLabel}__${conditionLabel}__${isVip ? 'VIP' : 'REGULER'}__${rate}`;
+        const existing = detailedMap.get(key);
+        if (existing) {
+          existing.count += 1;
+          existing.total += rate;
+        } else {
+          detailedMap.set(key, {
+            key,
+            methodLabel,
+            conditionLabel,
+            isVip,
+            count: 1,
+            rate,
+            total: rate,
+          });
+        }
+      });
+      const detailedItems = Array.from(detailedMap.values()).sort((a, b) => {
+        const mCmp = a.methodLabel.localeCompare(b.methodLabel, 'id');
+        if (mCmp !== 0) return mCmp;
+        const cDiff = (conditionOrder[a.conditionLabel] ?? 99) - (conditionOrder[b.conditionLabel] ?? 99);
+        if (cDiff !== 0) return cDiff;
+        if (a.isVip !== b.isVip) return a.isVip ? -1 : 1;
+        return a.rate - b.rate;
+      });
+
       return {
         doctor: doc,
         fees: docFees,
@@ -278,6 +385,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
         vipTotal,
         vipFeePerPatient,
         vipTiers,
+        detailedItems,
         manualCount,
         manualTotal,
         pendingCount: pendingFees.length,
@@ -492,6 +600,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
       vipTotal: docSummary.vipTotal,
       vipRate: docSummary.vipFeePerPatient,
       vipTiers: docSummary.vipTiers || [],
+      detailedItems: docSummary.detailedItems || [],
       manualCount: docSummary.manualCount || 0,
       manualTotal: docSummary.manualTotal || 0,
       manualFees: docSummary.manualFees || [],
@@ -898,6 +1007,52 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {/* Rincian per Metode, Kondisi & Kategori */}
+                    {summary.detailedItems && summary.detailedItems.length > 0 && (
+                      <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/70 overflow-hidden">
+                        <div className="px-3.5 py-2 border-b border-slate-200/70 flex items-center justify-between">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+                            Rincian per Metode, Kondisi &amp; Kategori
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-400">
+                            {summary.detailedItems.length} kategori tindakan
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-200/60 bg-white/80">
+                          {summary.detailedItems.map(item => (
+                            <div
+                              key={item.key}
+                              className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-bold text-slate-800 truncate">{item.methodLabel}</span>
+                                {item.conditionLabel !== 'Standar' && (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded uppercase">
+                                    {item.conditionLabel}
+                                  </span>
+                                )}
+                                <span className={`px-1.5 py-0.5 text-[10px] font-black rounded border uppercase ${
+                                  item.isVip
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-sky-50 text-sky-800 border-sky-200'
+                                }`}>
+                                  {item.isVip ? 'VIP' : 'REG'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-3 font-mono tabular-nums whitespace-nowrap">
+                                <span className="text-slate-600 text-[11px] font-semibold">
+                                  {item.count} × {formatRupiah(item.rate)}
+                                </span>
+                                <span className="font-black text-slate-900 min-w-[96px] text-right">
+                                  {formatRupiah(item.total)}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Zone 3: Status Breakdown & Total Commission Summary Bar */}
@@ -1347,14 +1502,14 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                 </div>
               </div>
 
-              {/* Rincian Komponen Honorarium (Simple & Profesional: Hanya Jumlah Pasien, Reguler, VIP, & Total) */}
+              {/* Rincian Komponen Honorarium per Metode, Kondisi & Kategori */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs pb-1 border-b border-slate-200">
                   <span className="font-black uppercase tracking-wider text-slate-700">
-                    Rincian Honorarium Berdasarkan Jumlah Pasien
+                    Rincian Honorarium Berdasarkan Metode &amp; Kategori Pasien
                   </span>
                   <span className="text-[11px] font-bold text-slate-500 font-mono">
-                    Total: {slipDoctor.fees.length} Pasien
+                    Total: {slipDoctor.regulerCount + slipDoctor.vipCount} Pasien{(slipDoctor.manualCount || 0) > 0 ? ` + ${slipDoctor.manualCount} Bonus` : ''}
                   </span>
                 </div>
 
@@ -1363,7 +1518,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                     <thead className="bg-slate-100 text-slate-800 font-bold uppercase text-[10px] border-b border-slate-200">
                       <tr>
                         <th className="py-2.5 px-3.5 w-10 text-center">No</th>
-                        <th className="py-2.5 px-3.5">Kategori Pasien Tindakan</th>
+                        <th className="py-2.5 px-3.5">Rincian Tindakan &amp; Kategori</th>
                         <th className="py-2.5 px-3.5 text-center">Jumlah Pasien</th>
                         <th className="py-2.5 px-3.5 text-right">Tarif Fee / Pasien</th>
                         <th className="py-2.5 px-3.5 text-right">Subtotal Honorarium</th>
@@ -1372,116 +1527,86 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {(() => {
                         let rowNo = 0;
-                        const regTiers = slipDoctor.regulerTiers.length > 0
-                          ? slipDoctor.regulerTiers
-                          : [{ rate: slipDoctor.regulerRate, count: slipDoctor.regulerCount, total: slipDoctor.regulerTotal }];
-                        const vipTiers = slipDoctor.vipTiers.length > 0
-                          ? slipDoctor.vipTiers
-                          : [{ rate: slipDoctor.vipRate, count: slipDoctor.vipCount, total: slipDoctor.vipTotal }];
+                        const items = slipDoctor.detailedItems || [];
 
                         return (
                           <>
-                            {/* Pasien Reguler (dirinci per tarif aktual tanpa rata-rata) */}
-                            {regTiers.map((tier, idx) => {
-                              rowNo += 1;
-                              return (
-                                <tr key={`reg-${tier.rate}-${idx}`}>
-                                  <td className="py-3 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
-                                  <td className="py-3 px-3.5">
-                                    <div className="font-bold text-slate-900">
-                                      Pasien Khitan Reguler
-                                      {regTiers.length > 1 && (
-                                        <span className="ml-1.5 text-[10px] font-semibold text-sky-700">
-                                          (Tarif {formatRupiah(tier.rate)})
+                            {items.length > 0 ? (
+                              items.map(item => {
+                                rowNo += 1;
+                                return (
+                                  <tr key={item.key}>
+                                    <td className="py-2.5 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
+                                    <td className="py-2.5 px-3.5">
+                                      <div className={`font-bold flex items-center gap-1.5 flex-wrap ${item.isVip ? 'text-amber-950' : 'text-slate-900'}`}>
+                                        <span>
+                                          {item.isVip ? '👑 ' : ''}{item.methodLabel}
+                                          {item.conditionLabel !== 'Standar' ? ` • ${item.conditionLabel}` : ''}
                                         </span>
-                                      )}
-                                    </div>
-                                    <div className="text-[10px] text-slate-400">
-                                      {regTiers.length > 1
-                                        ? 'Rincian tarif aktual tindakan khitan reguler'
-                                        : 'Tindakan khitan paket reguler / standar'}
-                                    </div>
-                                  </td>
-                                  <td className="py-3 px-3.5 text-center">
-                                    <span className="inline-block px-2.5 py-1 bg-sky-50 text-sky-800 border border-sky-200 rounded-md font-bold font-mono text-xs">
-                                      {tier.count} Pasien
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-700">
-                                    {formatRupiah(tier.rate)}
-                                  </td>
-                                  <td className="py-3 px-3.5 text-right font-mono font-bold text-slate-900">
-                                    {formatRupiah(tier.total)}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-
-                            {/* Pasien VIP (dirinci per tarif aktual tanpa rata-rata) */}
-                            {vipTiers.map((tier, idx) => {
-                              rowNo += 1;
-                              return (
-                                <tr key={`vip-${tier.rate}-${idx}`}>
-                                  <td className="py-3 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
-                                  <td className="py-3 px-3.5">
-                                    <div className="font-bold text-amber-950 flex items-center gap-1.5 flex-wrap">
-                                      <span>👑 Pasien Khitan VIP</span>
-                                      <span className="text-[9px] px-1.5 py-0.2 bg-amber-100 text-amber-900 rounded font-black border border-amber-200 uppercase">
-                                        VIP
+                                        <span className={`text-[9px] px-1.5 py-0.5 rounded font-black border uppercase ${
+                                          item.isVip
+                                            ? 'bg-amber-100 text-amber-900 border-amber-200'
+                                            : 'bg-sky-50 text-sky-800 border-sky-200'
+                                        }`}>
+                                          {item.isVip ? 'VIP' : 'REGULER'}
+                                        </span>
+                                      </div>
+                                      <div className="text-[10px] text-slate-500 mt-0.5">
+                                        {item.count} pasien × {formatRupiah(item.rate)} = {formatRupiah(item.total)}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-center">
+                                      <span className={`inline-block px-2.5 py-1 border rounded-md font-bold font-mono text-xs ${
+                                        item.isVip
+                                          ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                          : 'bg-sky-50 text-sky-800 border-sky-200'
+                                      }`}>
+                                        {item.count} Pasien
                                       </span>
-                                      {vipTiers.length > 1 && (
-                                        <span className="text-[10px] font-semibold text-amber-800">
-                                          (Tarif {formatRupiah(tier.rate)})
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="text-[10px] text-slate-400">
-                                      {vipTiers.length > 1
-                                        ? 'Rincian tarif aktual tindakan khitan VIP'
-                                        : 'Tindakan khitan paket eksklusif VIP modern'}
-                                    </div>
-                                  </td>
-                                  <td className="py-3 px-3.5 text-center">
-                                    <span className="inline-block px-2.5 py-1 bg-amber-50 text-amber-900 border border-amber-200 rounded-md font-bold font-mono text-xs">
-                                      {tier.count} Pasien
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-700">
-                                    {formatRupiah(tier.rate)}
-                                  </td>
-                                  <td className="py-3 px-3.5 text-right font-mono font-bold text-amber-950">
-                                    {formatRupiah(tier.total)}
-                                  </td>
-                                </tr>
-                              );
-                            })}
+                                    </td>
+                                    <td className="py-2.5 px-3.5 text-right font-mono font-medium text-slate-700">
+                                      {formatRupiah(item.rate)}
+                                    </td>
+                                    <td className={`py-2.5 px-3.5 text-right font-mono font-bold ${item.isVip ? 'text-amber-950' : 'text-slate-900'}`}>
+                                      {formatRupiah(item.total)}
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            ) : (
+                              <tr>
+                                <td colSpan={5} className="py-4 px-3.5 text-center text-slate-400">
+                                  Belum ada tindakan pasien pada periode ini.
+                                </td>
+                              </tr>
+                            )}
 
                             {/* Fee Tambahan Manual jika ada */}
                             {(slipDoctor.manualTotal || 0) > 0 && (() => {
                               rowNo += 1;
                               return (
                                 <tr>
-                                  <td className="py-3 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
-                                  <td className="py-3 px-3.5">
+                                  <td className="py-2.5 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
+                                  <td className="py-2.5 px-3.5">
                                     <div className="font-bold text-purple-950 flex items-center gap-1.5">
                                       <span>✨ Fee Tambahan / Insentif Manual</span>
-                                      <span className="text-[9px] px-1.5 py-0.2 bg-purple-100 text-purple-900 rounded font-black border border-purple-200 uppercase">
+                                      <span className="text-[9px] px-1.5 py-0.5 bg-purple-100 text-purple-900 rounded font-black border border-purple-200 uppercase">
                                         BONUS
                                       </span>
                                     </div>
-                                    <div className="text-[10px] text-slate-500">
+                                    <div className="text-[10px] text-slate-500 mt-0.5">
                                       {slipDoctor.manualFees?.map(f => f.title || 'Fee Tambahan').join(', ') || 'Insentif / bonus tindakan'}
                                     </div>
                                   </td>
-                                  <td className="py-3 px-3.5 text-center">
+                                  <td className="py-2.5 px-3.5 text-center">
                                     <span className="inline-block px-2.5 py-1 bg-purple-50 text-purple-900 border border-purple-200 rounded-md font-bold font-mono text-xs">
                                       {slipDoctor.manualCount || 1} Item
                                     </span>
                                   </td>
-                                  <td className="py-3 px-3.5 text-right font-mono font-medium text-slate-400 text-[11px]">
+                                  <td className="py-2.5 px-3.5 text-right font-mono font-medium text-slate-400 text-[11px]">
                                     -
                                   </td>
-                                  <td className="py-3 px-3.5 text-right font-mono font-bold text-purple-950">
+                                  <td className="py-2.5 px-3.5 text-right font-mono font-bold text-purple-950">
                                     {formatRupiah(slipDoctor.manualTotal || 0)}
                                   </td>
                                 </tr>

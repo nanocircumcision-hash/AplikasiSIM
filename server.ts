@@ -464,13 +464,6 @@ async function seedInitialData() {
           vipPrice: 2500000,
         },
         {
-          name: 'Laser CO2 / Cauter Presisi',
-          description: 'Metode bedah kauter pemotong jaringan berkecepatan tinggi dengan pendarahan minimal.',
-          notes: 'Pilihan presisi untuk anak usia remaja dan dewasa dengan fiksasi jahitan halus estetik.',
-          regulerPrice: 1700000,
-          vipPrice: 2400000,
-        },
-        {
           name: 'Klasik Jahitan Halus Estetik',
           description: 'Metode bedah konvensional standar medis dengan benang absorbable presisi estetika bedah.',
           notes: 'Direkomendasikan untuk kasus anatomi khusus, perlengketan/fimosis berat, atau tindakan revisi.',
@@ -643,35 +636,6 @@ async function seedInitialData() {
             vipFee: 500000,
             description: 'Fee dokter tindakan Nano Klemp pasien usia dewasa',
           },
-          // 3. Laser CO2 / Cauter Presisi
-          {
-            methodName: 'Laser CO2 / Cauter Presisi',
-            patientCondition: 'STANDAR',
-            regulerFee: 280000,
-            vipFee: 380000,
-            description: 'Fee dokter tindakan Laser CO2 / Cauter anak standar',
-          },
-          {
-            methodName: 'Laser CO2 / Cauter Presisi',
-            patientCondition: 'GEMUK',
-            regulerFee: 330000,
-            vipFee: 430000,
-            description: 'Fee dokter tindakan Laser CO2 / Cauter anak gemuk',
-          },
-          {
-            methodName: 'Laser CO2 / Cauter Presisi',
-            patientCondition: 'ABK',
-            regulerFee: 380000,
-            vipFee: 480000,
-            description: 'Fee dokter tindakan Laser CO2 / Cauter anak ABK',
-          },
-          {
-            methodName: 'Laser CO2 / Cauter Presisi',
-            patientCondition: 'DEWASA',
-            regulerFee: 430000,
-            vipFee: 550000,
-            description: 'Fee dokter tindakan Laser CO2 / Cauter pasien dewasa',
-          },
         ];
 
         for (const rule of defaultMethodFeeSeeds) {
@@ -732,18 +696,28 @@ async function seedInitialData() {
       console.warn('Notice seeding doctorMethodFeeRules:', mErr?.message || mErr);
     }
 
-    // 10. Cleanup legacy default methods/packages ("Klem Nano Sealer" & "Super Ring Khitan")
+    // 10. Cleanup legacy default methods/packages ("Klem Nano Sealer", "Super Ring Khitan", "Laser CO2 / Cauter Presisi")
     try {
-      const removedNames = ['klem nano sealer', 'super ring khitan'];
+      const removedNames = [
+        'klem nano sealer',
+        'super ring khitan',
+        'laser co2 / cauter presisi',
+        'laser co2 / cauter',
+        'laser co2',
+      ];
       const allRules = await db.select().from(doctorMethodFeeRules);
       for (const rule of allRules) {
-        if (removedNames.includes((rule.methodName || '').trim().toLowerCase())) {
+        const nameLower = (rule.methodName || '').trim().toLowerCase();
+        if (removedNames.includes(nameLower) || nameLower.includes('laser co2')) {
           await db.delete(doctorMethodFeeRules).where(eq(doctorMethodFeeRules.id, rule.id));
         }
       }
 
       const allPkgs = await db.select().from(circumcisionPackages);
-      const targetPkgs = allPkgs.filter(p => removedNames.includes((p.name || '').trim().toLowerCase()));
+      const targetPkgs = allPkgs.filter(p => {
+        const n = (p.name || '').trim().toLowerCase();
+        return removedNames.includes(n) || n.includes('laser co2');
+      });
       const remainingPkgIds = new Set<number>();
       const remainingPkgNames = new Set<string>();
 
@@ -771,7 +745,10 @@ async function seedInitialData() {
       }
 
       const allMethods = await db.select().from(circumcisionMethods);
-      const targetMethods = allMethods.filter(m => removedNames.includes((m.name || '').trim().toLowerCase()));
+      const targetMethods = allMethods.filter(m => {
+        const n = (m.name || '').trim().toLowerCase();
+        return removedNames.includes(n) || n.includes('laser co2');
+      });
       for (const method of targetMethods) {
         const mNameLower = (method.name || '').trim().toLowerCase();
         if (remainingPkgIds.has(method.id) || remainingPkgNames.has(mNameLower)) {
@@ -2098,8 +2075,11 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
       );
 
       const inv = invoiceMap.get(proc.bookingId);
+      const isActiveBooking = !bk || (bk.status !== 'CANCELLED' && bk.status !== 'NO_SHOW');
+      const isActiveInvoice = !inv || (inv.status !== 'CANCELLED' && inv.status !== 'REFUNDED' && inv.status !== 'VOID');
+      const activeExistingFees = existingFees.filter(ef => ef.status !== 'CANCELLED');
 
-      if (existingFees.length === 0) {
+      if (activeExistingFees.length === 0 && isActiveBooking && isActiveInvoice) {
         const randomSuffix = Math.floor(1000 + Math.random() * 9000);
         const feeNumber = `FEE-SYNC-${pDate.replace(/-/g, '')}-${proc.id}-${randomSuffix}`;
         await db.insert(doctorFeeTransactions).values({
@@ -2124,8 +2104,8 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
         });
         createdCount++;
       } else {
-        for (const ef of existingFees) {
-          if (ef.status === 'CANCELLED' || ef.feeType === 'MANUAL_ADDITIONAL') {
+        for (const ef of activeExistingFees) {
+          if (ef.feeType === 'MANUAL_ADDITIONAL') {
             continue;
           }
           let needUpdate = false;
@@ -2133,6 +2113,11 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
 
           if (ef.status === 'PENDING' && ef.feeAmount !== standardFee) {
             updateObj.feeAmount = standardFee;
+            needUpdate = true;
+          }
+          // Selaraskan tanggal fee dengan tanggal tindakan aktual untuk transaksi yang belum dibayar
+          if (ef.status !== 'PAID' && pDate && /^\d{4}-\d{2}-\d{2}$/.test(pDate) && ef.feeDate !== pDate) {
+            updateObj.feeDate = pDate;
             needUpdate = true;
           }
           if (!ef.methodName || (ef.status === 'PENDING' && ef.methodName !== feeCalc.methodName)) {
@@ -4216,47 +4201,67 @@ app.get('/api/stock-movements', async (req, res) => {
 let retailTablesInitialized = false;
 async function ensureRetailSalesTables() {
   if (retailTablesInitialized) return;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS "retail_product_sales" (
-      "id" serial PRIMARY KEY NOT NULL,
-      "sale_number" text NOT NULL UNIQUE,
-      "sale_date" text NOT NULL,
-      "sale_time" text NOT NULL,
-      "buyer_type" text NOT NULL DEFAULT 'WALK_IN',
-      "patient_id" integer,
-      "patient_rm" text,
-      "buyer_name" text NOT NULL,
-      "buyer_phone" text,
-      "subtotal" integer NOT NULL DEFAULT 0,
-      "discount" integer NOT NULL DEFAULT 0,
-      "total_amount" integer NOT NULL DEFAULT 0,
-      "payment_method" text NOT NULL DEFAULT 'CASH',
-      "status" text NOT NULL DEFAULT 'PAID',
-      "branch_code" text DEFAULT 'PUSAT',
-      "notes" text,
-      "sold_by" text DEFAULT 'Staff Kasir',
-      "void_reason" text,
-      "voided_at" timestamp,
-      "voided_by" text,
-      "created_at" timestamp DEFAULT now()
-    );
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS "retail_product_sale_items" (
-      "id" serial PRIMARY KEY NOT NULL,
-      "sale_id" integer NOT NULL REFERENCES "retail_product_sales"("id") ON DELETE CASCADE,
-      "product_id" integer NOT NULL,
-      "product_sku" text NOT NULL,
-      "product_name" text NOT NULL,
-      "category" text NOT NULL,
-      "quantity" integer NOT NULL DEFAULT 1,
-      "cost_price_snapshot" integer NOT NULL DEFAULT 0,
-      "sell_price_snapshot" integer NOT NULL DEFAULT 0,
-      "total_amount" integer NOT NULL DEFAULT 0,
-      "created_at" timestamp DEFAULT now()
-    );
-  `);
-  retailTablesInitialized = true;
+  try {
+    const checkRes = await pool.query(`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN ('retail_product_sales', 'retail_product_sale_items')
+    `);
+    const existing = new Set((checkRes.rows || []).map((r: any) => r.table_name));
+    if (existing.has('retail_product_sales') && existing.has('retail_product_sale_items')) {
+      retailTablesInitialized = true;
+      return;
+    }
+  } catch {
+    // Fallback to DDL attempt below
+  }
+
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS "retail_product_sales" (
+        "id" serial PRIMARY KEY NOT NULL,
+        "sale_number" text NOT NULL UNIQUE,
+        "sale_date" text NOT NULL,
+        "sale_time" text NOT NULL,
+        "buyer_type" text NOT NULL DEFAULT 'WALK_IN',
+        "patient_id" integer,
+        "patient_rm" text,
+        "buyer_name" text NOT NULL,
+        "buyer_phone" text,
+        "subtotal" integer NOT NULL DEFAULT 0,
+        "discount" integer NOT NULL DEFAULT 0,
+        "total_amount" integer NOT NULL DEFAULT 0,
+        "payment_method" text NOT NULL DEFAULT 'CASH',
+        "status" text NOT NULL DEFAULT 'PAID',
+        "branch_code" text DEFAULT 'PUSAT',
+        "notes" text,
+        "sold_by" text DEFAULT 'Staff Kasir',
+        "void_reason" text,
+        "voided_at" timestamp,
+        "voided_by" text,
+        "created_at" timestamp DEFAULT now()
+      );
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS "retail_product_sale_items" (
+        "id" serial PRIMARY KEY NOT NULL,
+        "sale_id" integer NOT NULL REFERENCES "retail_product_sales"("id") ON DELETE CASCADE,
+        "product_id" integer NOT NULL,
+        "product_sku" text NOT NULL,
+        "product_name" text NOT NULL,
+        "category" text NOT NULL,
+        "quantity" integer NOT NULL DEFAULT 1,
+        "cost_price_snapshot" integer NOT NULL DEFAULT 0,
+        "sell_price_snapshot" integer NOT NULL DEFAULT 0,
+        "total_amount" integer NOT NULL DEFAULT 0,
+        "created_at" timestamp DEFAULT now()
+      );
+    `);
+    retailTablesInitialized = true;
+  } catch (err: any) {
+    console.warn('Notice ensuring retail sales tables (likely managed by schema migration):', err?.message || err);
+  }
 }
 
 async function generateRetailSaleNumber(saleDate: string, client?: any): Promise<string> {
@@ -8019,24 +8024,32 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
         queueDate: dateStr,
       }).where(eq(queues.bookingId, targetBooking.id));
 
-      // Update Doctor Fee Rule if pending
+      // Update Doctor Fee Rule if not PAID / CANCELLED / MANUAL_ADDITIONAL (termasuk status APPROVED hasil auto-sync)
       try {
-        const pendingFees = await db.select().from(doctorFeeTransactions)
-          .where(and(eq(doctorFeeTransactions.bookingId, targetBooking.id), eq(doctorFeeTransactions.status, 'PENDING')));
-        if (pendingFees.length > 0) {
-          const feeRules = await db.select().from(doctorFeeRules).where(and(
-            eq(doctorFeeRules.doctorId, docId),
-            eq(doctorFeeRules.packageId, pkgId),
-            eq(doctorFeeRules.patientCategoryId, catId),
-            eq(doctorFeeRules.isActive, true)
+        const editableFees = await db.select().from(doctorFeeTransactions)
+          .where(and(
+            eq(doctorFeeTransactions.bookingId, targetBooking.id),
+            inArray(doctorFeeTransactions.status, ['PENDING', 'APPROVED'])
           ));
-          const newFeeAmount = feeRules.length > 0 ? feeRules[0].feeAmount : (catId === 2 ? 350000 : 250000);
-          await db.update(doctorFeeTransactions).set({
+        const procedureFees = editableFees.filter(f => f.feeType !== 'MANUAL_ADDITIONAL');
+        if (procedureFees.length > 0) {
+          const feeCalc = await calculateDoctorMethodFee({
             doctorId: docId,
-            packageId: pkgId,
-            patientCategoryId: catId,
-            feeAmount: newFeeAmount,
-          }).where(and(eq(doctorFeeTransactions.bookingId, targetBooking.id), eq(doctorFeeTransactions.status, 'PENDING')));
+            methodType: methodStr || targetBooking.methodType,
+            isVip: catId === 2,
+            fallbackPackageId: pkgId,
+          });
+          for (const ef of procedureFees) {
+            await db.update(doctorFeeTransactions).set({
+              doctorId: docId,
+              packageId: pkgId,
+              patientCategoryId: catId,
+              serviceType: feeCalc.serviceType,
+              methodName: feeCalc.methodName,
+              feeAmount: ef.status === 'PENDING' || ef.doctorId !== docId ? feeCalc.feeAmount : ef.feeAmount,
+              feeDate: dateStr || ef.feeDate,
+            }).where(eq(doctorFeeTransactions.id, ef.id));
+          }
         }
       } catch (feeErr) {
         console.warn('Notice during doctor fee rule update on patient edit:', feeErr);
@@ -9521,7 +9534,7 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
         patientCondition: feeCalc.patientCondition,
         serviceType: feeCalc.serviceType,
         feeAmount,
-        feeDate: now.toISOString().split('T')[0],
+        feeDate: proc.procedureDate || booking.bookingDate || now.toISOString().split('T')[0],
         status: 'PENDING',
         notes: `Fee tindakan khitan untuk ${patient.fullName} [${feeCalc.methodName} - ${feeCalc.patientCondition} ${feeCalc.serviceType}] (${doctor.name})`,
         branchCode: targetBranchForFee,

@@ -1091,7 +1091,6 @@ export const DoctorFeeView: React.FC = () => {
                   <option value="ALL">Semua Metode Tindakan</option>
                   <option value="Glans">Glans Pro Bipolar Pensealer</option>
                   <option value="Nano">Nano Klemp</option>
-                  <option value="Laser">Laser CO2 / Cauter</option>
                 </select>
               </div>
 
@@ -1860,7 +1859,7 @@ export const DoctorFeeView: React.FC = () => {
                   placeholder="Contoh: Metode Glans Pro Bipolar Pensealer"
                 />
                 <div className="flex gap-1.5 mt-1.5 flex-wrap">
-                  {['Metode Glans Pro Bipolar Pensealer', 'Metode Tindakan Nano Klemp', 'Laser CO2 / Cauter Presisi'].map(preset => (
+                  {['Metode Glans Pro Bipolar Pensealer', 'Metode Tindakan Nano Klemp'].map(preset => (
                     <button
                       key={preset}
                       type="button"
