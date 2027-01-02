@@ -1942,6 +1942,8 @@ async function calculateDoctorMethodFee(params: {
     return r.includes(t) || t.includes(r);
   };
 
+  const targetDocId = Number(doctorId);
+  const isDocMatch = (r: any) => r.doctorId !== null && r.doctorId !== undefined && Number(r.doctorId) === targetDocId;
   const isGlobal = (r: any) => r.doctorId === null || r.doctorId === 0 || r.doctorId === undefined;
   const isGlobalBranch = (r: any) => normalizeRuleBranchCode(r.branchCode) === null;
   const isExactBranch = (r: any) => targetBranch !== null && normalizeRuleBranchCode(r.branchCode) === targetBranch;
@@ -1969,7 +1971,7 @@ async function calculateDoctorMethodFee(params: {
   // Prioritas 1: Aturan khusus dokter + cabang spesifik + metode + kondisi
   if (targetBranch) {
     const docBranchCondRule = rules.find(
-      r => r.doctorId === doctorId && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
+      r => isDocMatch(r) && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
     );
     if (docBranchCondRule) {
       return {
@@ -1984,7 +1986,7 @@ async function calculateDoctorMethodFee(params: {
     // Prioritas 2: Aturan khusus dokter + cabang spesifik + metode + STANDAR (+ surcharge bila kondisi != STANDAR)
     if (condition !== 'STANDAR') {
       const docBranchStdRule = rules.find(
-        r => r.doctorId === doctorId && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR'
+        r => isDocMatch(r) && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR'
       );
       if (docBranchStdRule) {
         const baseFee = parseNonNegativeFee(isVip ? docBranchStdRule.vipFee : docBranchStdRule.regulerFee, 0);
@@ -2001,7 +2003,7 @@ async function calculateDoctorMethodFee(params: {
 
   // Prioritas 3: Aturan khusus dokter (general / semua cabang) + metode + kondisi
   const specificDocMethodRule = rules.find(
-    r => r.doctorId === doctorId && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
+    r => isDocMatch(r) && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
   );
   if (specificDocMethodRule) {
     return {
@@ -2015,7 +2017,7 @@ async function calculateDoctorMethodFee(params: {
 
   // Prioritas 4: Aturan khusus dokter (general / semua cabang) + metode + STANDAR (+ surcharge global jika kondisi != STANDAR)
   const specificDocStdRule = condition !== 'STANDAR'
-    ? rules.find(r => r.doctorId === doctorId && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR')
+    ? rules.find(r => isDocMatch(r) && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR')
     : undefined;
   if (specificDocStdRule) {
     const baseFee = parseNonNegativeFee(isVip ? specificDocStdRule.vipFee : specificDocStdRule.regulerFee, 0);
@@ -2030,18 +2032,18 @@ async function calculateDoctorMethodFee(params: {
 
   // Ambil aturan lama doctor_fee_rules (hanya untuk safeguard Rp 0 dan fallback jika belum ada aturan metode)
   let legacyDocFee: number | null = null;
-  if (doctorId) {
+  if (targetDocId) {
     const targetCatId = isVip ? 2 : 1;
     if (params.preloadedDoctorFeeRules) {
       if (params.fallbackPackageId) {
         const pkgRule = params.preloadedDoctorFeeRules.find(
-          r => r.doctorId === doctorId && r.packageId === params.fallbackPackageId && r.patientCategoryId === targetCatId && r.isActive
+          r => Number(r.doctorId) === targetDocId && r.packageId === params.fallbackPackageId && r.patientCategoryId === targetCatId && r.isActive
         );
         if (pkgRule) legacyDocFee = pkgRule.feeAmount;
       }
       if (legacyDocFee === null) {
         const docRule = params.preloadedDoctorFeeRules.find(
-          r => r.doctorId === doctorId && r.patientCategoryId === targetCatId && r.isActive
+          r => Number(r.doctorId) === targetDocId && r.patientCategoryId === targetCatId && r.isActive
         );
         if (docRule) legacyDocFee = docRule.feeAmount;
       }
@@ -2049,7 +2051,7 @@ async function calculateDoctorMethodFee(params: {
       try {
         if (params.fallbackPackageId) {
           const pkgRules = await db.select().from(doctorFeeRules).where(and(
-            eq(doctorFeeRules.doctorId, doctorId),
+            eq(doctorFeeRules.doctorId, targetDocId),
             eq(doctorFeeRules.packageId, params.fallbackPackageId),
             eq(doctorFeeRules.patientCategoryId, targetCatId),
             eq(doctorFeeRules.isActive, true)
@@ -2058,7 +2060,7 @@ async function calculateDoctorMethodFee(params: {
         }
         if (legacyDocFee === null) {
           const docRules = await db.select().from(doctorFeeRules).where(and(
-            eq(doctorFeeRules.doctorId, doctorId),
+            eq(doctorFeeRules.doctorId, targetDocId),
             eq(doctorFeeRules.patientCategoryId, targetCatId),
             eq(doctorFeeRules.isActive, true)
           )).orderBy(desc(doctorFeeRules.id));
@@ -2198,10 +2200,24 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
       }
     }
 
+    const visitedFeeIds = new Set<number>();
+
     // 1. Verifikasi dan buat snapshot fee dokter untuk setiap tindakan yang selesai
     for (const proc of completedProcs) {
       if (!proc.doctorId) continue;
-      if (targetDoctorId && targetDoctorId !== 'ALL' && proc.doctorId !== Number(targetDoctorId)) continue;
+
+      const byProc = feesByProcId.get(proc.id) || [];
+      const byBkDoc = feesByBookingDoc.get(`${proc.bookingId}__${proc.doctorId}`) || [];
+      const existingFeeMap = new Map<number, typeof allFeeTxns[number]>();
+      for (const ef of byProc) existingFeeMap.set(ef.id, ef);
+      for (const ef of byBkDoc) existingFeeMap.set(ef.id, ef);
+      const existingFees = Array.from(existingFeeMap.values());
+
+      // Jika targetDoctorId ditentukan, proses prosedur ini bila dokter prosedur ATAU salah satu transaksi fee-nya cocok
+      const matchesTargetDoctor = !targetDoctorId || targetDoctorId === 'ALL'
+        || Number(proc.doctorId) === Number(targetDoctorId)
+        || existingFees.some(ef => Number(ef.doctorId) === Number(targetDoctorId));
+      if (!matchesTargetDoctor) continue;
 
       const bk = bookingMap.get(proc.bookingId);
       const doc = docMap.get(proc.doctorId);
@@ -2213,14 +2229,6 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
       const pDate = proc.procedureDate || bk?.bookingDate || todayStr;
       const method = proc.methodType || bk?.methodType || 'Metode Glans Pro Bipolar Pensealer';
       const preCond = proc.preCondition || '';
-
-      // Periksa dari cache in-memory apakah sudah ada transaksi fee untuk procedure ini
-      const byProc = feesByProcId.get(proc.id) || [];
-      const byBkDoc = feesByBookingDoc.get(`${proc.bookingId}__${proc.doctorId}`) || [];
-      const existingFeeMap = new Map<number, typeof allFeeTxns[number]>();
-      for (const ef of byProc) existingFeeMap.set(ef.id, ef);
-      for (const ef of byBkDoc) existingFeeMap.set(ef.id, ef);
-      const existingFees = Array.from(existingFeeMap.values());
 
       // Prioritaskan kondisi eksplisit pada prosedur; jika kosong/STANDAR, pertahankan kondisi khusus yang sudah tersimpan pada transaksi fee
       const rawProcCond = (proc.patientCondition || '').toUpperCase().trim();
@@ -2255,7 +2263,7 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
       const isActiveInvoice = !inv || (inv.status !== 'CANCELLED' && inv.status !== 'REFUNDED' && inv.status !== 'VOID');
       const activeExistingFees = existingFees.filter(ef => ef.status !== 'CANCELLED');
 
-      if (activeExistingFees.length === 0 && isActiveBooking && isActiveInvoice) {
+      if (activeExistingFees.length === 0 && isActiveBooking && isActiveInvoice && (!targetDoctorId || targetDoctorId === 'ALL' || Number(proc.doctorId) === Number(targetDoctorId))) {
         const randomSuffix = Math.floor(1000 + Math.random() * 9000);
         const feeNumber = `FEE-SYNC-${pDate.replace(/-/g, '')}-${proc.id}-${randomSuffix}`;
         await db.insert(doctorFeeTransactions).values({
@@ -2281,14 +2289,51 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
         createdCount++;
       } else {
         for (const ef of activeExistingFees) {
+          visitedFeeIds.add(ef.id);
           if (ef.feeType === 'MANUAL_ADDITIONAL') {
             continue;
           }
+          if (targetDoctorId && targetDoctorId !== 'ALL' && Number(ef.doctorId) !== Number(targetDoctorId)) {
+            continue;
+          }
+
+          // SELALU hitung tarif memakai ef.doctorId (bukan proc.doctorId lama!) agar fee dokter yang telah diubah (mis. ke dr. Ridho Rp 0) tidak tertimpa tarif dokter sebelumnya!
+          const efRawSvc = (ef.serviceType || '').toUpperCase().trim();
+          const efIsVip = efRawSvc === 'VIP'
+            ? true
+            : (efRawSvc === 'REGULER' ? false : (ef.patientCategoryId === 2 || isVip));
+          const efRawCond = (ef.patientCondition || '').toUpperCase().trim();
+          const efHasSpecialCond = efRawCond === 'GEMUK' || efRawCond === 'REMAJA' || efRawCond === 'ABK' || efRawCond === 'DEWASA';
+          const efEffectiveCond = efHasSpecialCond ? efRawCond : effectiveProcCondition;
+          const efBranch = ef.branchCode || branch;
+          const efMethod = (Number(ef.doctorId) !== Number(proc.doctorId) && ef.methodName) ? ef.methodName : (method || ef.methodName);
+          const efFeeCalc = (
+            Number(ef.doctorId) !== Number(proc.doctorId) ||
+            efIsVip !== isVip ||
+            efEffectiveCond !== effectiveProcCondition ||
+            efBranch !== branch ||
+            efMethod !== method
+          )
+            ? await calculateDoctorMethodFee({
+                doctorId: Number(ef.doctorId),
+                branchCode: efBranch,
+                methodType: efMethod,
+                patientCondition: efEffectiveCond,
+                isVip: efIsVip,
+                patientAgeYears: pat?.ageYears,
+                preConditionNotes: preCond,
+                notes: proc.procedureNotes || bk?.notes || '',
+                fallbackPackageId: ef.packageId || pkgId,
+                preloadedMethodRules,
+                preloadedDoctorFeeRules,
+              })
+            : feeCalc;
+
           let needUpdate = false;
           const updateObj: any = {};
 
-          if (ef.status === 'PENDING' && ef.feeAmount !== standardFee) {
-            updateObj.feeAmount = standardFee;
+          if (ef.status === 'PENDING' && Number(ef.feeAmount) !== Number(efFeeCalc.feeAmount)) {
+            updateObj.feeAmount = efFeeCalc.feeAmount;
             needUpdate = true;
           }
           // Selaraskan tanggal fee dengan tanggal tindakan aktual untuk transaksi yang belum dibayar
@@ -2296,22 +2341,20 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
             updateObj.feeDate = pDate;
             needUpdate = true;
           }
-          if (!ef.methodName || (ef.status === 'PENDING' && ef.methodName !== feeCalc.methodName)) {
-            updateObj.methodName = feeCalc.methodName;
+          if (!ef.methodName || (ef.status === 'PENDING' && ef.methodName !== efFeeCalc.methodName)) {
+            updateObj.methodName = efFeeCalc.methodName;
             needUpdate = true;
           }
-          const existingEfCond = (ef.patientCondition || '').toUpperCase().trim();
-          const hasExplicitSpecialCond = existingEfCond === 'GEMUK' || existingEfCond === 'REMAJA' || existingEfCond === 'ABK' || existingEfCond === 'DEWASA';
-          if (!existingEfCond || (ef.status === 'PENDING' && existingEfCond !== feeCalc.patientCondition && (!hasExplicitSpecialCond || feeCalc.patientCondition !== 'STANDAR'))) {
-            updateObj.patientCondition = feeCalc.patientCondition;
+          if (!efRawCond || (ef.status === 'PENDING' && efRawCond !== efFeeCalc.patientCondition && (!efHasSpecialCond || efFeeCalc.patientCondition !== 'STANDAR'))) {
+            updateObj.patientCondition = efFeeCalc.patientCondition;
             needUpdate = true;
           }
-          if (!ef.serviceType || (ef.status === 'PENDING' && ef.serviceType !== feeCalc.serviceType)) {
-            updateObj.serviceType = feeCalc.serviceType;
+          if (!ef.serviceType || (ef.status === 'PENDING' && ef.serviceType !== efFeeCalc.serviceType)) {
+            updateObj.serviceType = efFeeCalc.serviceType;
             needUpdate = true;
           }
-          if (!ef.branchCode || (ef.status === 'PENDING' && ef.branchCode !== branch)) {
-            updateObj.branchCode = branch;
+          if (!ef.branchCode || (ef.status === 'PENDING' && ef.branchCode !== efBranch)) {
+            updateObj.branchCode = efBranch;
             needUpdate = true;
           }
           if (!ef.packageId && pkgId) {
@@ -2332,6 +2375,40 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
             updatedCount++;
           }
         }
+      }
+    }
+
+    // 1b. Pastikan transaksi PENDING bertipe PROCEDURE yang tidak terhubung ke prosedur COMPLETED tetap tersinkron memakai tarif ef.doctorId terbaru
+    for (const ef of allFeeTxns) {
+      if (visitedFeeIds.has(ef.id)) continue;
+      if (ef.status !== 'PENDING' || ef.feeType === 'MANUAL_ADDITIONAL') continue;
+      if (targetDoctorId && targetDoctorId !== 'ALL' && Number(ef.doctorId) !== Number(targetDoctorId)) continue;
+
+      const bk = ef.bookingId ? bookingMap.get(ef.bookingId) : undefined;
+      const efRawSvc = (ef.serviceType || '').toUpperCase().trim();
+      const efIsVip = efRawSvc === 'VIP'
+        ? true
+        : (efRawSvc === 'REGULER' ? false : (ef.patientCategoryId === 2 || bk?.patientCategoryId === 2));
+      const efMethod = ef.methodName || bk?.methodType || 'Metode Glans Pro Bipolar Pensealer';
+      const efBranch = ef.branchCode || bk?.branchCode || 'PUSAT';
+      const efCond = (ef.patientCondition || 'STANDAR').toUpperCase().trim();
+
+      const efFeeCalc = await calculateDoctorMethodFee({
+        doctorId: Number(ef.doctorId),
+        branchCode: efBranch,
+        methodType: efMethod,
+        patientCondition: efCond,
+        isVip: efIsVip,
+        fallbackPackageId: ef.packageId || bk?.packageId || 1,
+        preloadedMethodRules,
+        preloadedDoctorFeeRules,
+      });
+
+      if (Number(ef.feeAmount) !== Number(efFeeCalc.feeAmount)) {
+        await db.update(doctorFeeTransactions).set({
+          feeAmount: efFeeCalc.feeAmount,
+        }).where(eq(doctorFeeTransactions.id, ef.id));
+        updatedCount++;
       }
     }
 
@@ -10554,11 +10631,22 @@ app.put('/api/doctor-fees/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     await db.update(doctorFeeTransactions).set(updateData).where(eq(doctorFeeTransactions.id, feeId));
-    if (updateData.patientCondition && current.procedureId) {
+    if (current.procedureId && current.feeType !== 'MANUAL_ADDITIONAL' && (updateData.patientCondition || updateData.doctorId)) {
       try {
-        await db.update(circumcisionProcedures)
-          .set({ patientCondition: updateData.patientCondition })
-          .where(eq(circumcisionProcedures.id, current.procedureId));
+        const procPatch: any = {};
+        if (updateData.patientCondition) procPatch.patientCondition = updateData.patientCondition;
+        if (updateData.doctorId) {
+          procPatch.doctorId = updateData.doctorId;
+          const docRows = await db.select({ name: doctors.name }).from(doctors).where(eq(doctors.id, updateData.doctorId)).limit(1);
+          if (docRows.length > 0 && docRows[0].name) {
+            procPatch.doctorNameSnapshot = docRows[0].name;
+          }
+        }
+        if (Object.keys(procPatch).length > 0) {
+          await db.update(circumcisionProcedures)
+            .set(procPatch)
+            .where(eq(circumcisionProcedures.id, current.procedureId));
+        }
       } catch {}
     }
     await recordAudit(
