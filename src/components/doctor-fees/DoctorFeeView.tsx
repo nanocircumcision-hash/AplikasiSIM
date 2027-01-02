@@ -606,6 +606,7 @@ export const DoctorFeeView: React.FC = () => {
   const CONDITION_BADGES: Record<string, { label: string; bg: string; text: string; border: string }> = {
     'STANDAR': { label: 'Standar / Normal', bg: 'bg-emerald-50', text: 'text-emerald-800', border: 'border-emerald-200' },
     'GEMUK': { label: 'Gemuk / Obesitas', bg: 'bg-amber-50', text: 'text-amber-800', border: 'border-amber-200' },
+    'REMAJA': { label: 'Remaja', bg: 'bg-indigo-50', text: 'text-indigo-800', border: 'border-indigo-200' },
     'ABK': { label: 'ABK (Khusus)', bg: 'bg-purple-50', text: 'text-purple-800', border: 'border-purple-200' },
     'DEWASA': { label: 'Dewasa', bg: 'bg-rose-50', text: 'text-rose-800', border: 'border-rose-200' },
   };
@@ -627,7 +628,7 @@ export const DoctorFeeView: React.FC = () => {
             </span>
           </div>
           <p className="text-slate-500 text-xs font-medium mt-1">
-            Konfigurasi tarif fee tindakan dokter per metode khitan (Glans Pro Bipolar Pensealer, Nano Klemp, dsb) untuk kasus Standar, Gemuk, ABK, Dewasa pada tipe Reguler & VIP.
+            Konfigurasi tarif fee tindakan dokter per metode khitan (Glans Pro Bipolar Pensealer, Nano Klemp, dsb) untuk kasus Standar, Gemuk, Remaja, Dewasa, dan ABK pada tipe Reguler & VIP.
           </p>
         </div>
 
@@ -1935,10 +1936,11 @@ export const DoctorFeeView: React.FC = () => {
                         onChange={(e) => setEditFeeForm({ ...editFeeForm, patientCondition: e.target.value })}
                         className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                       >
-                        <option value="STANDAR">STANDAR</option>
+                        <option value="STANDAR">STANDAR (Normal)</option>
                         <option value="GEMUK">GEMUK</option>
-                        <option value="ABK">ABK</option>
+                        <option value="REMAJA">REMAJA</option>
                         <option value="DEWASA">DEWASA</option>
+                        <option value="ABK">ABK</option>
                       </select>
                     </div>
                   </div>

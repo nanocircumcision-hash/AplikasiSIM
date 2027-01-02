@@ -1119,6 +1119,14 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
     logs.push(`! Tabel "stock_movements": ${err.message}`);
   }
 
+  // 7b. Ensure circumcision_procedures.patient_condition column exists (auto-migrate live DBs)
+  try {
+    await pool.query(`ALTER TABLE IF EXISTS "circumcision_procedures" ADD COLUMN IF NOT EXISTS "patient_condition" text DEFAULT 'STANDAR'`);
+    logs.push('✓ Kolom circumcision_procedures."patient_condition" siap');
+  } catch (err: any) {
+    logs.push(`! Kolom circumcision_procedures."patient_condition": ${err.message}`);
+  }
+
   // 8. Ensure doctor_fee_transactions columns exist (title, fee_type, etc.)
   const doctorFeeColumns = [
     { name: 'title', def: 'text' },
@@ -1887,8 +1895,8 @@ async function calculateDoctorMethodFee(params: {
   const rawCond = (params.patientCondition || '').toUpperCase().trim();
 
   // 1. Tentukan Kondisi Pasien hanya dari field patientCondition eksplisit (hindari salah deteksi dari teks bebas/catatan)
-  let condition: 'STANDAR' | 'GEMUK' | 'ABK' | 'DEWASA' = 'STANDAR';
-  if (rawCond === 'GEMUK' || rawCond === 'ABK' || rawCond === 'DEWASA') {
+  let condition: 'STANDAR' | 'GEMUK' | 'REMAJA' | 'ABK' | 'DEWASA' = 'STANDAR';
+  if (rawCond === 'GEMUK' || rawCond === 'REMAJA' || rawCond === 'ABK' || rawCond === 'DEWASA') {
     condition = rawCond;
   }
 
@@ -2123,11 +2131,30 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
       const method = proc.methodType || bk?.methodType || 'Metode Glans Pro Bipolar Pensealer';
       const preCond = proc.preCondition || '';
 
-      // Hitung fee dokter secara dinamis berdasarkan METODE tindakan & KONDISI pasien (Gemuk, ABK, Dewasa, Standar)
+      // Periksa dari cache in-memory apakah sudah ada transaksi fee untuk procedure ini
+      const byProc = feesByProcId.get(proc.id) || [];
+      const byBkDoc = feesByBookingDoc.get(`${proc.bookingId}__${proc.doctorId}`) || [];
+      const existingFeeMap = new Map<number, typeof allFeeTxns[number]>();
+      for (const ef of byProc) existingFeeMap.set(ef.id, ef);
+      for (const ef of byBkDoc) existingFeeMap.set(ef.id, ef);
+      const existingFees = Array.from(existingFeeMap.values());
+
+      // Prioritaskan kondisi eksplisit pada prosedur; jika kosong/STANDAR, pertahankan kondisi khusus yang sudah tersimpan pada transaksi fee
+      const rawProcCond = (proc.patientCondition || '').toUpperCase().trim();
+      const nonStdExistingFeeCond = existingFees
+        .filter(ef => ef.status !== 'CANCELLED' && ef.feeType !== 'MANUAL_ADDITIONAL')
+        .map(ef => (ef.patientCondition || '').toUpperCase().trim())
+        .find(c => c === 'GEMUK' || c === 'REMAJA' || c === 'ABK' || c === 'DEWASA');
+      const effectiveProcCondition =
+        (rawProcCond === 'GEMUK' || rawProcCond === 'REMAJA' || rawProcCond === 'ABK' || rawProcCond === 'DEWASA')
+          ? rawProcCond
+          : (nonStdExistingFeeCond || rawProcCond || 'STANDAR');
+
+      // Hitung fee dokter secara dinamis berdasarkan METODE tindakan & KONDISI pasien (Standar, Gemuk, Remaja, ABK, Dewasa)
       const feeCalc = await calculateDoctorMethodFee({
         doctorId: proc.doctorId,
         methodType: method,
-        patientCondition: (proc as any).patientCondition,
+        patientCondition: effectiveProcCondition,
         isVip,
         patientAgeYears: pat?.ageYears,
         preConditionNotes: preCond,
@@ -2138,14 +2165,6 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
       });
 
       const standardFee = feeCalc.feeAmount;
-
-      // Periksa dari cache in-memory apakah sudah ada transaksi fee untuk procedure ini
-      const byProc = feesByProcId.get(proc.id) || [];
-      const byBkDoc = feesByBookingDoc.get(`${proc.bookingId}__${proc.doctorId}`) || [];
-      const existingFeeMap = new Map<number, typeof allFeeTxns[number]>();
-      for (const ef of byProc) existingFeeMap.set(ef.id, ef);
-      for (const ef of byBkDoc) existingFeeMap.set(ef.id, ef);
-      const existingFees = Array.from(existingFeeMap.values());
 
       const inv = invoiceMap.get(proc.bookingId);
       const isActiveBooking = !bk || (bk.status !== 'CANCELLED' && bk.status !== 'NO_SHOW');
@@ -2197,7 +2216,9 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
             updateObj.methodName = feeCalc.methodName;
             needUpdate = true;
           }
-          if (!ef.patientCondition || (ef.status === 'PENDING' && ef.patientCondition !== feeCalc.patientCondition)) {
+          const existingEfCond = (ef.patientCondition || '').toUpperCase().trim();
+          const hasExplicitSpecialCond = existingEfCond === 'GEMUK' || existingEfCond === 'REMAJA' || existingEfCond === 'ABK' || existingEfCond === 'DEWASA';
+          if (!existingEfCond || (ef.status === 'PENDING' && existingEfCond !== feeCalc.patientCondition && (!hasExplicitSpecialCond || feeCalc.patientCondition !== 'STANDAR'))) {
             updateObj.patientCondition = feeCalc.patientCondition;
             needUpdate = true;
           }
@@ -8115,19 +8136,31 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
           ));
         const procedureFees = editableFees.filter(f => f.feeType !== 'MANUAL_ADDITIONAL');
         if (procedureFees.length > 0) {
-          const feeCalc = await calculateDoctorMethodFee({
-            doctorId: docId,
-            methodType: methodStr || targetBooking.methodType,
-            isVip: catId === 2,
-            fallbackPackageId: pkgId,
-          });
+          const linkedProcs = await db.select({ patientCondition: circumcisionProcedures.patientCondition })
+            .from(circumcisionProcedures)
+            .where(eq(circumcisionProcedures.bookingId, targetBooking.id))
+            .limit(1);
+          const procCond = (linkedProcs[0]?.patientCondition || '').toUpperCase().trim();
           for (const ef of procedureFees) {
+            const efCond = (ef.patientCondition || '').toUpperCase().trim();
+            const preservedCond =
+              (procCond === 'GEMUK' || procCond === 'REMAJA' || procCond === 'ABK' || procCond === 'DEWASA')
+                ? procCond
+                : ((efCond === 'GEMUK' || efCond === 'REMAJA' || efCond === 'ABK' || efCond === 'DEWASA') ? efCond : 'STANDAR');
+            const feeCalc = await calculateDoctorMethodFee({
+              doctorId: docId,
+              methodType: methodStr || targetBooking.methodType,
+              patientCondition: preservedCond,
+              isVip: catId === 2,
+              fallbackPackageId: pkgId,
+            });
             await db.update(doctorFeeTransactions).set({
               doctorId: docId,
               packageId: pkgId,
               patientCategoryId: catId,
               serviceType: feeCalc.serviceType,
               methodName: feeCalc.methodName,
+              patientCondition: feeCalc.patientCondition,
               feeAmount: ef.status === 'PENDING' || ef.doctorId !== docId ? feeCalc.feeAmount : ef.feeAmount,
               feeDate: dateStr || ef.feeDate,
             }).where(eq(doctorFeeTransactions.id, ef.id));
@@ -9332,6 +9365,7 @@ app.get('/api/procedures', requireAuth, async (req: AuthRequest, res) => {
       procedureDate: circumcisionProcedures.procedureDate,
       procedureTime: circumcisionProcedures.procedureTime,
       methodType: circumcisionProcedures.methodType,
+      patientCondition: circumcisionProcedures.patientCondition,
       anesthesiaType: circumcisionProcedures.anesthesiaType,
       preCondition: circumcisionProcedures.preCondition,
       procedureNotes: circumcisionProcedures.procedureNotes,
@@ -9382,10 +9416,16 @@ app.put('/api/procedures/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const {
-      methodType, anesthesiaType, preCondition, procedureNotes, postCondition,
+      methodType, patientCondition, anesthesiaType, preCondition, procedureNotes, postCondition,
       careInstructions, controlDate, additionalNotes, checklistData, status,
       assistantStaffId, assistantStaffIds, noAssistant
     } = req.body;
+
+    const rawProcCond = patientCondition !== undefined ? String(patientCondition || '').toUpperCase().trim() : undefined;
+    const normalizedProcCondition =
+      rawProcCond !== undefined
+        ? (['STANDAR', 'GEMUK', 'REMAJA', 'ABK', 'DEWASA'].includes(rawProcCond) ? rawProcCond : 'STANDAR')
+        : undefined;
 
     let targetAssistantIds: number[] = [];
     if (Array.isArray(assistantStaffIds) && assistantStaffIds.length > 0) {
@@ -9409,6 +9449,7 @@ app.put('/api/procedures/:id', requireAuth, async (req: AuthRequest, res) => {
     await db.update(circumcisionProcedures)
       .set({
         methodType,
+        ...(normalizedProcCondition !== undefined ? { patientCondition: normalizedProcCondition } : {}),
         anesthesiaType,
         preCondition,
         procedureNotes,
@@ -9501,6 +9542,11 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
     const recognitionDate = proc.procedureDate || now.toISOString().split('T')[0];
     const recognizedPeriod = recognitionDate.slice(0, 7);
 
+    const rawCompleteCond = String((req.body as any).patientCondition || proc.patientCondition || 'STANDAR').toUpperCase().trim();
+    const resolvedCompleteCond = ['STANDAR', 'GEMUK', 'REMAJA', 'ABK', 'DEWASA'].includes(rawCompleteCond)
+      ? rawCompleteCond
+      : 'STANDAR';
+
     await db.update(circumcisionProcedures)
       .set({ 
         status: 'COMPLETED', 
@@ -9508,6 +9554,7 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
         doctorNameSnapshot: doctor.name,
         assistantStaffId: primaryAssistantId,
         assistantStaffName: assistantNames || 'Asisten Medis',
+        patientCondition: resolvedCompleteCond,
         ...(methodType ? { methodType } : {}),
         ...(anesthesiaType ? { anesthesiaType } : {}),
         ...(preCondition ? { preCondition } : {}),
@@ -9585,7 +9632,7 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
     const feeCalc = await calculateDoctorMethodFee({
       doctorId: proc.doctorId,
       methodType: methodForFee,
-      patientCondition: (req.body as any).patientCondition || (proc as any).patientCondition,
+      patientCondition: resolvedCompleteCond,
       isVip,
       patientAgeYears: patient?.ageYears,
       preConditionNotes: preCondition || proc.preCondition,
@@ -10205,7 +10252,7 @@ app.get('/api/doctor-fees', async (req, res) => {
       categoryName: patientCategories.name,
       packageName: circumcisionPackages.name,
       methodName: doctorFeeTransactions.methodName,
-      patientCondition: doctorFeeTransactions.patientCondition,
+      patientCondition: sql<string>`COALESCE(NULLIF(TRIM(${doctorFeeTransactions.patientCondition}), ''), NULLIF(TRIM(${circumcisionProcedures.patientCondition}), ''), 'STANDAR')`,
       serviceType: doctorFeeTransactions.serviceType,
       feeAmount: doctorFeeTransactions.feeAmount,
       status: doctorFeeTransactions.status,
@@ -10221,6 +10268,7 @@ app.get('/api/doctor-fees', async (req, res) => {
     .leftJoin(patientCategories, eq(doctorFeeTransactions.patientCategoryId, patientCategories.id))
     .leftJoin(circumcisionPackages, eq(doctorFeeTransactions.packageId, circumcisionPackages.id))
     .leftJoin(bookings, eq(doctorFeeTransactions.bookingId, bookings.id))
+    .leftJoin(circumcisionProcedures, eq(doctorFeeTransactions.procedureId, circumcisionProcedures.id))
     .orderBy(desc(doctorFeeTransactions.id));
 
     const branchFilter = getBranchFilter(req);
@@ -10420,6 +10468,13 @@ app.put('/api/doctor-fees/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     await db.update(doctorFeeTransactions).set(updateData).where(eq(doctorFeeTransactions.id, feeId));
+    if (updateData.patientCondition && current.procedureId) {
+      try {
+        await db.update(circumcisionProcedures)
+          .set({ patientCondition: updateData.patientCondition })
+          .where(eq(circumcisionProcedures.id, current.procedureId));
+      } catch {}
+    }
     await recordAudit(
       'UPDATE',
       'DOCTOR_FEE',

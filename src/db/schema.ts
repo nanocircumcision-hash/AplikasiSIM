@@ -241,7 +241,8 @@ export const circumcisionProcedures = pgTable('circumcision_procedures', {
   assistantStaffName: text('assistant_staff_name'),
   procedureDate: text('procedure_date').notNull(),
   procedureTime: text('procedure_time').notNull(),
-  methodType: text('method_type').notNull().default('Metode Glans Pro Bipolar Pensealer'), // e.g. Glans Pro Bipolar Pensealer, Nano Klemp, Laser CO2, Konvensional
+  methodType: text('method_type').notNull().default('Metode Glans Pro Bipolar Pensealer'), // e.g. Glans Pro Bipolar Pensealer, Nano Klemp, Konvensional
+  patientCondition: text('patient_condition').default('STANDAR'), // 'STANDAR' | 'GEMUK' | 'REMAJA' | 'ABK' | 'DEWASA'
   anesthesiaType: text('anesthesia_type').default('Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)'), // FNI | Kombinasi | dll
   preCondition: text('pre_condition'),
   procedureNotes: text('procedure_notes'),

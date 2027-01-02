@@ -465,7 +465,7 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
 
     setFormData({
       methodType: proc.methodType || 'Metode Glans Pro Bipolar Pensealer',
-      patientCondition: (proc as any).patientCondition || 'STANDAR',
+      patientCondition: proc.patientCondition || 'STANDAR',
       anesthesiaType: proc.anesthesiaType || 'Bius tanpa jarum suntik /FREE Needle injection (FNI)',
       preCondition: proc.preCondition || 'Anatomi normal, preputium mobile, tidak ada kelainan bawaan.',
       procedureNotes: proc.procedureNotes || 'Anestesi blok cincin tanpa jarum, insisi presisi hemostatis baik, aplikasi sealer.',
@@ -1300,8 +1300,9 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
                     >
                       <option value="STANDAR">STANDAR (Anak Normal / Standar)</option>
                       <option value="GEMUK">GEMUK (Kasus Anak Gemuk / Mikropenis)</option>
-                      <option value="ABK">ABK (Anak Berkebutuhan Khusus / Hiperaktif)</option>
+                      <option value="REMAJA">REMAJA (Pasien Usia Remaja)</option>
                       <option value="DEWASA">DEWASA (Pasien Usia Dewasa)</option>
+                      <option value="ABK">ABK (Anak Berkebutuhan Khusus / Hiperaktif)</option>
                     </select>
                   </div>
                 </div>

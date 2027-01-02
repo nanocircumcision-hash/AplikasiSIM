@@ -96,7 +96,7 @@ export interface DoctorFeeRule {
   isActive: boolean;
 }
 
-export type PatientConditionType = 'STANDAR' | 'GEMUK' | 'ABK' | 'DEWASA' | string;
+export type PatientConditionType = 'STANDAR' | 'GEMUK' | 'REMAJA' | 'ABK' | 'DEWASA' | string;
 
 export interface DoctorMethodFeeRule {
   id: number;
@@ -104,7 +104,7 @@ export interface DoctorMethodFeeRule {
   doctorName?: string | null;
   methodId?: number | null;
   methodName: string; // e.g. "Glans Pro Bipolar Pensealer", "Metode Tindakan Nano Klemp"
-  patientCondition: PatientConditionType; // 'STANDAR' | 'GEMUK' | 'ABK' | 'DEWASA'
+  patientCondition: PatientConditionType; // 'STANDAR' | 'GEMUK' | 'REMAJA' | 'ABK' | 'DEWASA'
   regulerFee: number; // Fee kelas Reguler (Rp)
   vipFee: number; // Fee kelas VIP (Rp)
   description?: string;
@@ -322,6 +322,7 @@ export interface CircumcisionProcedure {
   procedureDate: string;
   procedureTime: string;
   methodType: string;
+  patientCondition?: string;
   anesthesiaType?: string;
   preCondition?: string;
   procedureNotes?: string;

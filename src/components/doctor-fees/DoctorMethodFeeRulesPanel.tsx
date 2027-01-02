@@ -8,6 +8,7 @@ import { DoctorMethodFeeRule, PatientConditionType } from '../../types';
 const CONDITION_BADGES: Record<string, { label: string; bg: string; text: string; border: string }> = {
   STANDAR: { label: 'Standar / Normal', bg: 'bg-emerald-50', text: 'text-emerald-800', border: 'border-emerald-200' },
   GEMUK: { label: 'Gemuk / Obesitas', bg: 'bg-amber-50', text: 'text-amber-800', border: 'border-amber-200' },
+  REMAJA: { label: 'Remaja', bg: 'bg-indigo-50', text: 'text-indigo-800', border: 'border-indigo-200' },
   ABK: { label: 'ABK (Khusus)', bg: 'bg-purple-50', text: 'text-purple-800', border: 'border-purple-200' },
   DEWASA: { label: 'Dewasa', bg: 'bg-rose-50', text: 'text-rose-800', border: 'border-rose-200' },
 };
@@ -112,7 +113,7 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
       if (!groups[key]) groups[key] = [];
       groups[key].push(rule);
     }
-    const conditionOrder: Record<string, number> = { STANDAR: 1, GEMUK: 2, ABK: 3, DEWASA: 4 };
+    const conditionOrder: Record<string, number> = { STANDAR: 1, GEMUK: 2, REMAJA: 3, DEWASA: 4, ABK: 5 };
     Object.keys(groups).forEach((key) => {
       groups[key].sort((a, b) => {
         const ordA = conditionOrder[a.patientCondition] || 99;
@@ -332,8 +333,9 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
               <option value="ALL">Semua Kondisi Kasus</option>
               <option value="STANDAR">Standar (Normal)</option>
               <option value="GEMUK">Kasus Gemuk / Obesitas</option>
-              <option value="ABK">Kasus ABK (Kebutuhan Khusus)</option>
+              <option value="REMAJA">Kasus Pasien Remaja</option>
               <option value="DEWASA">Kasus Pasien Dewasa</option>
+              <option value="ABK">Kasus ABK (Kebutuhan Khusus)</option>
             </select>
           </div>
 
@@ -420,7 +422,7 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
                         {methodName}
                       </h4>
                       <span className="text-[11px] text-slate-500 font-medium">
-                        {rules.length} variasi kasus terkonfigurasi (Gemuk, ABK, Dewasa, Standar)
+                        {rules.length} variasi kasus terkonfigurasi (Normal, Gemuk, Remaja, Dewasa, ABK)
                       </span>
                     </div>
                   </div>
@@ -647,8 +649,9 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
                 >
                   <option value="STANDAR">STANDAR (Anak Normal / Standar)</option>
                   <option value="GEMUK">GEMUK (Kasus Anak Gemuk / Mikropenis / Buried)</option>
-                  <option value="ABK">ABK (Anak Berkebutuhan Khusus / Hiperaktif)</option>
+                  <option value="REMAJA">REMAJA (Pasien Usia Remaja)</option>
                   <option value="DEWASA">DEWASA (Pasien Usia Dewasa)</option>
+                  <option value="ABK">ABK (Anak Berkebutuhan Khusus / Hiperaktif)</option>
                 </select>
               </div>
 

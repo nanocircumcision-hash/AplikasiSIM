@@ -232,6 +232,7 @@ CREATE TABLE IF NOT EXISTS public.circumcision_procedures (
     procedure_date TEXT NOT NULL,
     procedure_time TEXT NOT NULL,
     method_type TEXT NOT NULL DEFAULT 'Metode Glans Pro Bipolar Pensealer',
+    patient_condition TEXT DEFAULT 'STANDAR',
     anesthesia_type TEXT DEFAULT 'Bius Tanpa Jarum Suntik / FREE Needle injection (FNI)',
     pre_condition TEXT,
     procedure_notes TEXT,

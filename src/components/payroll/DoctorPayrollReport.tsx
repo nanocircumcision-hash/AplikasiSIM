@@ -199,15 +199,61 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
   // Helper to extract clean method and patient condition label for detailed slip rows
   const getProcedureMethodAndCondition = (f: DoctorFeeTransaction) => {
     const lowerSource = `${f.methodName || ''} ${f.packageName || ''}`.toLowerCase();
-    // Recover structured condition from auto-generated bracket note only if patientCondition is empty
-    let effectiveCond = f.patientCondition || '';
-    if (!effectiveCond && f.notes) {
+    const methodLabel = normalizeMethodLabel(f.methodName, f.packageName);
+
+    // 1. Use explicit non-STANDAR patientCondition from DB first
+    let effectiveCond = (f.patientCondition || '').toUpperCase().trim();
+
+    // 2. Recover structured condition from auto-generated bracket note if missing or STANDAR
+    if ((!effectiveCond || effectiveCond === 'STANDAR' || effectiveCond === 'NORMAL') && f.notes) {
       const match = f.notes.match(/\[[^\]]*-\s*(STANDAR|NORMAL|GEMUK|ABK|DEWASA|REMAJA)\s+(VIP|REGULER)\]/i);
-      if (match) effectiveCond = match[1];
+      if (match) {
+        const noteCond = match[1].toUpperCase();
+        if (!effectiveCond || (noteCond !== 'STANDAR' && noteCond !== 'NORMAL')) {
+          effectiveCond = noteCond;
+        }
+      }
     }
 
-    const methodLabel = normalizeMethodLabel(f.methodName, f.packageName);
-    const conditionLabel = normalizeConditionLabel(effectiveCond, lowerSource);
+    let conditionLabel = normalizeConditionLabel(effectiveCond, lowerSource);
+
+    // 3. If condition resolved to Normal/STANDAR, check if the exact feeAmount uniquely matches
+    //    a non-STANDAR active rule in Pengaturan Tarif per Metode (and differs from the STANDAR rule rate).
+    //    This fixes legacy live records where patient_condition was lost before saving was patched.
+    if (conditionLabel === 'Normal' && doctorMethodFees && doctorMethodFees.length > 0) {
+      const isVip = isFeeVip(f);
+      const feeAmt = Number(f.feeAmount) || 0;
+      const docIdNum = Number(f.doctorId);
+
+      const effectiveByCond = new Map<string, { rate: number; isDocSpecific: boolean }>();
+      doctorMethodFees.forEach(r => {
+        if (r.isActive === false) return;
+        const isGlobal = r.doctorId === null || r.doctorId === 0 || r.doctorId === undefined;
+        const isThisDoc = Number(r.doctorId) === docIdNum;
+        if (!isGlobal && !isThisDoc) return;
+        if (normalizeMethodLabel(r.methodName) !== methodLabel) return;
+        const condKey = normalizeConditionLabel(r.patientCondition, (r.methodName || '').toLowerCase());
+        const rate = Number(isVip ? r.vipFee : r.regulerFee) || 0;
+        const prev = effectiveByCond.get(condKey);
+        if (!prev || (isThisDoc && !prev.isDocSpecific)) {
+          effectiveByCond.set(condKey, { rate, isDocSpecific: isThisDoc });
+        }
+      });
+
+      const stdEntry = effectiveByCond.get('Normal');
+      const matchesStandard = stdEntry !== undefined && stdEntry.rate === feeAmt;
+      if (!matchesStandard && feeAmt > 0) {
+        const matchingSpecialConds: string[] = [];
+        effectiveByCond.forEach((entry, condKey) => {
+          if (condKey !== 'Normal' && entry.rate === feeAmt) {
+            matchingSpecialConds.push(condKey);
+          }
+        });
+        if (matchingSpecialConds.length === 1) {
+          conditionLabel = matchingSpecialConds[0];
+        }
+      }
+    }
 
     return { methodLabel, conditionLabel };
   };
@@ -423,7 +469,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
         packageBreakdown,
       };
     }).filter(summary => summary.fees.length > 0 || selectedDoctorId !== 'ALL');
-  }, [doctors, periodFees, selectedDoctorId]);
+  }, [doctors, periodFees, selectedDoctorId, doctorMethodFees]);
 
   // Handle single fee status update
   const handleSingleFeeStatus = async (feeId: number, status: 'APPROVED' | 'PAID' | 'CANCELLED') => {
@@ -2183,10 +2229,11 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                         onChange={(e) => setEditFeeForm({ ...editFeeForm, patientCondition: e.target.value })}
                         className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                       >
-                        <option value="STANDAR">STANDAR</option>
+                        <option value="STANDAR">STANDAR (Normal)</option>
                         <option value="GEMUK">GEMUK</option>
-                        <option value="ABK">ABK</option>
+                        <option value="REMAJA">REMAJA</option>
                         <option value="DEWASA">DEWASA</option>
+                        <option value="ABK">ABK</option>
                       </select>
                     </div>
                   </div>
