@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useClinic } from '../../context/ClinicContext';
 import {
-  Plus, Trash2, X, Sparkles, RefreshCw, Search, Save, Sliders, AlertTriangle
+  Plus, Trash2, X, Sparkles, RefreshCw, Search, Save, Sliders, AlertTriangle, Building2
 } from 'lucide-react';
 import { DoctorMethodFeeRule, PatientConditionType } from '../../types';
 
@@ -35,6 +35,7 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
 }) => {
   const {
     doctors,
+    branches,
     doctorMethodFees,
     saveDoctorMethodFeesBatch,
     createDoctorMethodFeeRule,
@@ -45,8 +46,22 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
 
   // Filters
   const [rateDoctorFilter, setRateDoctorFilter] = useState<string>('GLOBAL'); // 'GLOBAL' | 'ALL' | doctorId
+  const [rateBranchFilter, setRateBranchFilter] = useState<string>('ALL'); // 'ALL' | 'GLOBAL' | branchCode
   const [searchMethodQuery, setSearchMethodQuery] = useState<string>('');
   const [conditionFilter, setConditionFilter] = useState<string>('ALL');
+
+  const normalizeBranchCode = (val?: string | null) => {
+    const s = (val || '').trim().toUpperCase();
+    if (!s || s === 'ALL' || s === 'GLOBAL' || s === 'SEMUA') return null;
+    return s;
+  };
+
+  const getBranchLabel = (code?: string | null, fallbackName?: string | null) => {
+    const norm = normalizeBranchCode(code);
+    if (!norm) return 'Semua Cabang';
+    const found = branches.find(b => (b.code || '').toUpperCase().trim() === norm);
+    return found ? `${found.name} (${norm})` : (fallbackName || norm);
+  };
 
   // Inline edits state
   const [editedRates, setEditedRates] = useState<
@@ -60,6 +75,7 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
   const [isSubmittingNewRule, setIsSubmittingNewRule] = useState(false);
   const [newRuleForm, setNewRuleForm] = useState({
     doctorId: 'GLOBAL',
+    branchCode: 'GLOBAL',
     methodName: METHOD_PRESETS[0],
     patientCondition: 'GEMUK',
     regulerFee: 400000,
@@ -73,6 +89,7 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
     methodName: string;
     patientCondition: string;
     doctorName?: string;
+    branchName?: string;
   } | null>(null);
   const [isDeletingRule, setIsDeletingRule] = useState(false);
 
@@ -91,6 +108,13 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
         if (r.doctorId !== Number(rateDoctorFilter) && r.doctorId !== null) return false;
       }
 
+      const rBranch = normalizeBranchCode(r.branchCode);
+      if (rateBranchFilter === 'GLOBAL' && rBranch !== null) return false;
+      if (rateBranchFilter !== 'GLOBAL' && rateBranchFilter !== 'ALL') {
+        const targetB = normalizeBranchCode(rateBranchFilter);
+        if (rBranch !== targetB && rBranch !== null) return false;
+      }
+
       if (conditionFilter !== 'ALL' && r.patientCondition !== conditionFilter) return false;
 
       if (searchMethodQuery.trim()) {
@@ -99,12 +123,13 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
         const c = (r.patientCondition || '').toLowerCase();
         const d = (r.description || '').toLowerCase();
         const doc = (r.doctorName || '').toLowerCase();
-        if (!m.includes(q) && !c.includes(q) && !d.includes(q) && !doc.includes(q)) return false;
+        const br = getBranchLabel(r.branchCode, r.branchName).toLowerCase();
+        if (!m.includes(q) && !c.includes(q) && !d.includes(q) && !doc.includes(q) && !br.includes(q)) return false;
       }
 
       return true;
     });
-  }, [doctorMethodFees, rateDoctorFilter, conditionFilter, searchMethodQuery]);
+  }, [doctorMethodFees, rateDoctorFilter, rateBranchFilter, conditionFilter, searchMethodQuery, branches]);
 
   const groupedMethodRules = useMemo(() => {
     const groups: Record<string, DoctorMethodFeeRule[]> = {};
@@ -119,10 +144,15 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
         const ordA = conditionOrder[a.patientCondition] || 99;
         const ordB = conditionOrder[b.patientCondition] || 99;
         if (ordA !== ordB) return ordA - ordB;
-        // Put doctor-specific overrides after global rule (or vice versa consistently)
+        // Put doctor-specific overrides before global rule
         const docA = a.doctorId ? 1 : 0;
         const docB = b.doctorId ? 1 : 0;
-        return docB - docA;
+        if (docA !== docB) return docB - docA;
+        // Put branch-specific overrides before general (all-branch) rule
+        const brA = normalizeBranchCode(a.branchCode) ? 1 : 0;
+        const brB = normalizeBranchCode(b.branchCode) ? 1 : 0;
+        if (brA !== brB) return brB - brA;
+        return (a.branchCode || '').localeCompare(b.branchCode || '');
       });
     });
     return groups;
@@ -132,9 +162,14 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
     return rateDoctorFilter === 'GLOBAL' || rateDoctorFilter === 'ALL' ? 'GLOBAL' : rateDoctorFilter;
   };
 
+  const getDefaultBranchScope = () => {
+    return rateBranchFilter === 'GLOBAL' || rateBranchFilter === 'ALL' ? 'GLOBAL' : rateBranchFilter;
+  };
+
   const openNewRuleModal = (methodName?: string, condition?: string) => {
     setNewRuleForm({
       doctorId: getDefaultDoctorScope(),
+      branchCode: getDefaultBranchScope(),
       methodName: methodName || METHOD_PRESETS[0],
       patientCondition: condition || 'GEMUK',
       regulerFee: 400000,
@@ -223,6 +258,7 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
       setIsSubmittingNewRule(true);
       const res = await createDoctorMethodFeeRule({
         doctorId: newRuleForm.doctorId === 'GLOBAL' ? null : Number(newRuleForm.doctorId),
+        branchCode: newRuleForm.branchCode === 'GLOBAL' ? null : newRuleForm.branchCode,
         methodName: newRuleForm.methodName.trim(),
         patientCondition: newRuleForm.patientCondition as PatientConditionType,
         regulerFee: regVal,
@@ -263,6 +299,11 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
       ? doctors.find((d) => d.id === Number(rateDoctorFilter))
       : undefined;
 
+  const activeSpecificBranch =
+    rateBranchFilter !== 'GLOBAL' && rateBranchFilter !== 'ALL'
+      ? branches.find((b) => (b.code || '').toUpperCase().trim() === normalizeBranchCode(rateBranchFilter))
+      : undefined;
+
   return (
     <div className="space-y-4">
       {/* Info Banner */}
@@ -273,10 +314,10 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
           </div>
           <div>
             <h3 className="text-sm font-black text-indigo-950 uppercase tracking-wide">
-              Aturan &amp; Tarif Komisi Dokter Berdasarkan Metode Khitan
+              Aturan &amp; Tarif Komisi Dokter Berdasarkan Metode &amp; Cabang
             </h3>
             <p className="text-xs text-indigo-800/80 font-medium mt-0.5">
-              Satu pengaturan terpusat untuk semua cabang, Master Data, Fee Dokter, Laporan Laba Rugi, dan Slip Gaji. Tarif dihitung per metode (Glans Pro Bipolar Pensealer, Nano Klemp, dsb) &amp; kondisi kasus (Standar, Gemuk, ABK, Dewasa) untuk kelas Reguler &amp; VIP.
+              Satu pengaturan terpusat dengan dukungan tarif berbeda per <strong>dokter</strong>, <strong>cabang</strong> (mis. Surabaya vs Sidoarjo), <strong>metode</strong>, dan <strong>kondisi kasus</strong> (Normal, Gemuk, Remaja, Dewasa, ABK) untuk kelas Reguler &amp; VIP.
             </p>
           </div>
         </div>
@@ -324,6 +365,23 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
           </div>
 
           <div className="flex items-center gap-1.5">
+            <span className="text-xs font-bold text-slate-500 uppercase">Cabang:</span>
+            <select
+              value={rateBranchFilter}
+              onChange={(e) => setRateBranchFilter(e.target.value)}
+              className="py-1.5 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+            >
+              <option value="ALL">Semua Aturan Cabang</option>
+              <option value="GLOBAL">Default Umum (Semua Cabang)</option>
+              {branches.map((b) => (
+                <option key={b.id || b.code} value={b.code}>
+                  {b.name} ({b.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
             <span className="text-xs font-bold text-slate-500 uppercase">Filter Kasus:</span>
             <select
               value={conditionFilter}
@@ -345,7 +403,7 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
               type="text"
               value={searchMethodQuery}
               onChange={(e) => setSearchMethodQuery(e.target.value)}
-              placeholder="Cari metode tindakan..."
+              placeholder="Cari metode / cabang..."
               className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
           </div>
@@ -363,18 +421,24 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
         </button>
       </div>
 
-      {activeSpecificDoctor && (
+      {(activeSpecificDoctor || activeSpecificBranch) && (
         <div className="bg-sky-50 border border-sky-200 rounded-xl px-4 py-2.5 text-xs text-sky-900 font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span>
-            Menampilkan aturan tarif untuk <strong>{activeSpecificDoctor.name}</strong>. Baris bertanda{' '}
-            <span className="font-bold">Standar Klinik</span> berlaku otomatis jika dokter ini belum memiliki aturan khusus pada metode &amp; kondisi tersebut.
+            Menampilkan aturan tarif untuk{' '}
+            <strong>{activeSpecificDoctor ? activeSpecificDoctor.name : 'Semua Dokter'}</strong>
+            {activeSpecificBranch ? (
+              <> di cabang <strong>{activeSpecificBranch.name} ({activeSpecificBranch.code})</strong></>
+            ) : (
+              <> (semua aturan cabang)</>
+            )}
+            . Prioritas otomatis: <strong>Khusus Dokter + Cabang</strong> → Khusus Dokter (Semua Cabang) → Standar Cabang → Standar Klinik.
           </span>
           <button
             type="button"
             onClick={() => openNewRuleModal(METHOD_PRESETS[0], 'STANDAR')}
             className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-black cursor-pointer whitespace-nowrap self-start sm:self-auto"
           >
-            + Buat Tarif Khusus Dokter Ini
+            + Buat Tarif Khusus {activeSpecificBranch ? activeSpecificBranch.code : 'Dokter Ini'}
           </button>
         </div>
       )}
@@ -538,7 +602,17 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
                             </td>
 
                             <td className="py-3 px-4 text-right">
-                              <div className="flex items-center justify-end gap-2">
+                              <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1 ${
+                                    normalizeBranchCode(rule.branchCode)
+                                      ? 'text-teal-800 bg-teal-50 border border-teal-200'
+                                      : 'text-slate-500 bg-slate-100'
+                                  }`}
+                                >
+                                  <Building2 className="w-2.5 h-2.5" />
+                                  {getBranchLabel(rule.branchCode, rule.branchName)}
+                                </span>
                                 <span
                                   className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
                                     isDoctorOverride
@@ -560,6 +634,9 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
                                       methodName,
                                       patientCondition: rule.patientCondition,
                                       doctorName: rule.doctorName,
+                                      branchName: normalizeBranchCode(rule.branchCode)
+                                        ? getBranchLabel(rule.branchCode, rule.branchName)
+                                        : undefined,
                                     })
                                   }
                                   className="p-1 text-slate-300 hover:text-rose-600 rounded-md transition-colors cursor-pointer"
@@ -713,22 +790,42 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Berlaku Untuk Dokter
-                </label>
-                <select
-                  value={newRuleForm.doctorId}
-                  onChange={(e) => setNewRuleForm({ ...newRuleForm, doctorId: e.target.value })}
-                  className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="GLOBAL">Semua Dokter (Aturan Standar Klinik)</option>
-                  {doctors.map((d) => (
-                    <option key={d.id} value={String(d.id)}>
-                      Khusus: {d.name}
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Berlaku Untuk Dokter
+                  </label>
+                  <select
+                    value={newRuleForm.doctorId}
+                    onChange={(e) => setNewRuleForm({ ...newRuleForm, doctorId: e.target.value })}
+                    className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="GLOBAL">Semua Dokter (Aturan Standar)</option>
+                    {doctors.map((d) => (
+                      <option key={d.id} value={String(d.id)}>
+                        Khusus: {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Berlaku Untuk Cabang
+                  </label>
+                  <select
+                    value={newRuleForm.branchCode}
+                    onChange={(e) => setNewRuleForm({ ...newRuleForm, branchCode: e.target.value })}
+                    className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="GLOBAL">Semua Cabang (General)</option>
+                    {branches.map((b) => (
+                      <option key={b.id || b.code} value={b.code}>
+                        Khusus: {b.name} ({b.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -782,7 +879,8 @@ export const DoctorMethodFeeRulesPanel: React.FC<DoctorMethodFeeRulesPanelProps>
                 </h3>
                 <p className="text-xs text-slate-600 mt-1">
                   Aturan untuk <strong>{deletingRule.methodName}</strong> ({deletingRule.patientCondition}
-                  {deletingRule.doctorName ? ` — ${deletingRule.doctorName}` : ''}) akan dihapus permanen.
+                  {deletingRule.doctorName ? ` — ${deletingRule.doctorName}` : ''}
+                  {deletingRule.branchName ? ` — ${deletingRule.branchName}` : ''}) akan dihapus permanen.
                 </p>
               </div>
             </div>

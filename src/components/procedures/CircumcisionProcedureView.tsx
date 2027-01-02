@@ -324,22 +324,53 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
 
     const activeRules = doctorMethodFees.filter(r => r.isActive !== false);
     const isGlobal = (r: typeof doctorMethodFees[number]) => r.doctorId === null || r.doctorId === 0 || r.doctorId === undefined;
+    const normBranch = (v?: string | null) => {
+      const s = (v || '').trim().toUpperCase();
+      return !s || s === 'ALL' || s === 'GLOBAL' || s === 'SEMUA' ? null : s;
+    };
+    const procBranch = normBranch((selectedProc as any).branchCode);
+    const isGlobalBranch = (r: typeof doctorMethodFees[number]) => normBranch(r.branchCode) === null;
+    const isExactBranch = (r: typeof doctorMethodFees[number]) => procBranch !== null && normBranch(r.branchCode) === procBranch;
 
-    // 1. Aturan khusus dokter + metode + kondisi
-    const docCondRule = activeRules.find(
-      r => r.doctorId === selectedProc.doctorId && matchMethodName(r.methodName, currentMethod) && r.patientCondition === currentCond
-    );
-    // 2. Aturan khusus dokter + metode + STANDAR
-    const docStdRule = currentCond !== 'STANDAR'
-      ? activeRules.find(r => r.doctorId === selectedProc.doctorId && matchMethodName(r.methodName, currentMethod) && r.patientCondition === 'STANDAR')
+    const docBranchCondRule = procBranch
+      ? activeRules.find(r => r.doctorId === selectedProc.doctorId && isExactBranch(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === currentCond)
       : undefined;
-    // 3. Aturan global + metode + kondisi / STANDAR
+    const docBranchStdRule = procBranch && currentCond !== 'STANDAR'
+      ? activeRules.find(r => r.doctorId === selectedProc.doctorId && isExactBranch(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === 'STANDAR')
+      : undefined;
+    const docCondRule = activeRules.find(
+      r => r.doctorId === selectedProc.doctorId && isGlobalBranch(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === currentCond
+    );
+    const docStdRule = currentCond !== 'STANDAR'
+      ? activeRules.find(r => r.doctorId === selectedProc.doctorId && isGlobalBranch(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === 'STANDAR')
+      : undefined;
+    const branchCondRule = procBranch
+      ? activeRules.find(r => isGlobal(r) && isExactBranch(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === currentCond)
+      : undefined;
+    const branchStdRule = procBranch
+      ? activeRules.find(r => isGlobal(r) && isExactBranch(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === 'STANDAR')
+      : undefined;
     const globalCondRule = activeRules.find(
-      r => isGlobal(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === currentCond
+      r => isGlobal(r) && isGlobalBranch(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === currentCond
     );
     const globalStdRule = activeRules.find(
-      r => isGlobal(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === 'STANDAR'
+      r => isGlobal(r) && isGlobalBranch(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === 'STANDAR'
     );
+
+    const applySurcharge = (baseFee: number) => {
+      if (baseFee <= 0 || currentCond === 'STANDAR') return baseFee;
+      if (branchCondRule && branchStdRule) {
+        const cFee = Number(isVip ? branchCondRule.vipFee : branchCondRule.regulerFee) || 0;
+        const sFee = Number(isVip ? branchStdRule.vipFee : branchStdRule.regulerFee) || 0;
+        return baseFee + Math.max(0, cFee - sFee);
+      }
+      if (globalCondRule && globalStdRule) {
+        const cFee = Number(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee) || 0;
+        const sFee = Number(isVip ? globalStdRule.vipFee : globalStdRule.regulerFee) || 0;
+        return baseFee + Math.max(0, cFee - sFee);
+      }
+      return baseFee;
+    };
 
     // Fallback data lama (untuk safeguard Rp 0 atau bila belum ada aturan metode)
     const customPkgRule = assignedDoctor?.feeRules?.find(
@@ -352,19 +383,20 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
           : (assignedDoctor?.regulerFee !== undefined && assignedDoctor?.regulerFee !== null ? Number(assignedDoctor.regulerFee) : null));
 
     let finalFeeAmount: number;
-    if (docCondRule) {
+    if (docBranchCondRule) {
+      finalFeeAmount = Number(isVip ? docBranchCondRule.vipFee : docBranchCondRule.regulerFee) || 0;
+    } else if (docBranchStdRule) {
+      finalFeeAmount = applySurcharge(Number(isVip ? docBranchStdRule.vipFee : docBranchStdRule.regulerFee) || 0);
+    } else if (docCondRule) {
       finalFeeAmount = Number(isVip ? docCondRule.vipFee : docCondRule.regulerFee) || 0;
     } else if (docStdRule) {
-      const baseFee = Number(isVip ? docStdRule.vipFee : docStdRule.regulerFee) || 0;
-      let surcharge = 0;
-      if (baseFee > 0 && globalCondRule && globalStdRule) {
-        const cFee = Number(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee) || 0;
-        const sFee = Number(isVip ? globalStdRule.vipFee : globalStdRule.regulerFee) || 0;
-        surcharge = Math.max(0, cFee - sFee);
-      }
-      finalFeeAmount = baseFee + surcharge;
+      finalFeeAmount = applySurcharge(Number(isVip ? docStdRule.vipFee : docStdRule.regulerFee) || 0);
     } else if (legacyFee === 0) {
       finalFeeAmount = 0;
+    } else if (branchCondRule) {
+      finalFeeAmount = Number(isVip ? branchCondRule.vipFee : branchCondRule.regulerFee) || 0;
+    } else if (branchStdRule) {
+      finalFeeAmount = Number(isVip ? branchStdRule.vipFee : branchStdRule.regulerFee) || 0;
     } else if (globalCondRule) {
       finalFeeAmount = Number(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee) || 0;
     } else if (globalStdRule) {

@@ -165,9 +165,10 @@ export const doctorFeeRules = pgTable('doctor_fee_rules', {
 export const doctorMethodFeeRules = pgTable('doctor_method_fee_rules', {
   id: serial('id').primaryKey(),
   doctorId: integer('doctor_id').references(() => doctors.id), // Nullable: null = aturan default berlaku untuk semua dokter
+  branchCode: text('branch_code'), // Nullable: null = berlaku untuk semua cabang (general); e.g. 'CABANG-01', 'CABANG-02', 'PUSAT'
   methodId: integer('method_id'), // Nullable
-  methodName: text('method_name').notNull(), // e.g. 'Glans Pro Bipolar Pensealer', 'Nano Klemp', 'Laser CO2 / Cauter', etc.
-  patientCondition: text('patient_condition').notNull().default('STANDAR'), // 'STANDAR' | 'GEMUK' | 'ABK' | 'DEWASA'
+  methodName: text('method_name').notNull(), // e.g. 'Glans Pro Bipolar Pensealer', 'Nano Klemp', etc.
+  patientCondition: text('patient_condition').notNull().default('STANDAR'), // 'STANDAR' | 'GEMUK' | 'REMAJA' | 'ABK' | 'DEWASA'
   regulerFee: integer('reguler_fee').notNull().default(250000), // Fee untuk pasien kelas Reguler
   vipFee: integer('vip_fee').notNull().default(350000), // Fee untuk pasien kelas VIP
   description: text('description'),

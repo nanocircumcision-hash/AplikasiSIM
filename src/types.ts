@@ -102,6 +102,8 @@ export interface DoctorMethodFeeRule {
   id: number;
   doctorId?: number | null; // null = aturan standar semua dokter
   doctorName?: string | null;
+  branchCode?: string | null; // null = berlaku semua cabang (general)
+  branchName?: string | null;
   methodId?: number | null;
   methodName: string; // e.g. "Glans Pro Bipolar Pensealer", "Metode Tindakan Nano Klemp"
   patientCondition: PatientConditionType; // 'STANDAR' | 'GEMUK' | 'REMAJA' | 'ABK' | 'DEWASA'

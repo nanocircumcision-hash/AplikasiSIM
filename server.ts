@@ -1170,7 +1170,8 @@ async function runCompleteSchemaMigration(): Promise<string[]> {
         "updated_at" timestamp DEFAULT now()
       );
     `);
-    logs.push('✓ Tabel "doctor_method_fee_rules" siap');
+    await pool.query(`ALTER TABLE IF EXISTS "doctor_method_fee_rules" ADD COLUMN IF NOT EXISTS "branch_code" text`);
+    logs.push('✓ Tabel "doctor_method_fee_rules" & kolom "branch_code" siap');
   } catch (err: any) {
     logs.push(`! Tabel "doctor_method_fee_rules": ${err.message}`);
   }
@@ -1877,9 +1878,17 @@ function parseNonNegativeFee(val: unknown, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
 }
 
-// Helper untuk menghitung fee dokter per tindakan dengan doctor_method_fee_rules sebagai sumber kebenaran tunggal
+function normalizeRuleBranchCode(val: unknown): string | null {
+  if (val === undefined || val === null) return null;
+  const s = String(val).trim().toUpperCase();
+  if (!s || s === 'ALL' || s === 'GLOBAL' || s === 'SEMUA') return null;
+  return s;
+}
+
+// Helper untuk menghitung fee dokter per tindakan dengan doctor_method_fee_rules (per dokter + cabang + metode + kondisi) sebagai sumber kebenaran tunggal
 async function calculateDoctorMethodFee(params: {
   doctorId: number;
+  branchCode?: string | null;
   methodType?: string | null;
   patientCondition?: string | null;
   isVip?: boolean;
@@ -1893,6 +1902,7 @@ async function calculateDoctorMethodFee(params: {
   const { doctorId, isVip = false } = params;
   const rawMethod = (params.methodType || '').trim();
   const rawCond = (params.patientCondition || '').toUpperCase().trim();
+  const targetBranch = normalizeRuleBranchCode(params.branchCode);
 
   // 1. Tentukan Kondisi Pasien hanya dari field patientCondition eksplisit (hindari salah deteksi dari teks bebas/catatan)
   let condition: 'STANDAR' | 'GEMUK' | 'REMAJA' | 'ABK' | 'DEWASA' = 'STANDAR';
@@ -1933,11 +1943,65 @@ async function calculateDoctorMethodFee(params: {
   };
 
   const isGlobal = (r: any) => r.doctorId === null || r.doctorId === 0 || r.doctorId === undefined;
+  const isGlobalBranch = (r: any) => normalizeRuleBranchCode(r.branchCode) === null;
+  const isExactBranch = (r: any) => targetBranch !== null && normalizeRuleBranchCode(r.branchCode) === targetBranch;
   const resolvedMethodFallback = rawMethod || 'Metode Khitan Modern';
 
-  // Prioritas 1: Aturan khusus dokter + metode + kondisi
+  const applyGlobalSurcharge = (baseFee: number) => {
+    if (baseFee <= 0 || condition === 'STANDAR') return baseFee;
+    const branchCondRule = targetBranch ? rules.find(r => isGlobal(r) && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition) : undefined;
+    const branchStdRule = targetBranch ? rules.find(r => isGlobal(r) && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR') : undefined;
+    if (branchCondRule && branchStdRule) {
+      const cFee = parseNonNegativeFee(isVip ? branchCondRule.vipFee : branchCondRule.regulerFee, 0);
+      const sFee = parseNonNegativeFee(isVip ? branchStdRule.vipFee : branchStdRule.regulerFee, 0);
+      return baseFee + Math.max(0, cFee - sFee);
+    }
+    const globalCondRule = rules.find(r => isGlobal(r) && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
+    const globalStdRule = rules.find(r => isGlobal(r) && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR');
+    if (globalCondRule && globalStdRule) {
+      const cFee = parseNonNegativeFee(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee, 0);
+      const sFee = parseNonNegativeFee(isVip ? globalStdRule.vipFee : globalStdRule.regulerFee, 0);
+      return baseFee + Math.max(0, cFee - sFee);
+    }
+    return baseFee;
+  };
+
+  // Prioritas 1: Aturan khusus dokter + cabang spesifik + metode + kondisi
+  if (targetBranch) {
+    const docBranchCondRule = rules.find(
+      r => r.doctorId === doctorId && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
+    );
+    if (docBranchCondRule) {
+      return {
+        feeAmount: parseNonNegativeFee(isVip ? docBranchCondRule.vipFee : docBranchCondRule.regulerFee, 0),
+        methodName: rawMethod || docBranchCondRule.methodName || resolvedMethodFallback,
+        patientCondition: condition,
+        serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+        ruleId: docBranchCondRule.id,
+      };
+    }
+
+    // Prioritas 2: Aturan khusus dokter + cabang spesifik + metode + STANDAR (+ surcharge bila kondisi != STANDAR)
+    if (condition !== 'STANDAR') {
+      const docBranchStdRule = rules.find(
+        r => r.doctorId === doctorId && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR'
+      );
+      if (docBranchStdRule) {
+        const baseFee = parseNonNegativeFee(isVip ? docBranchStdRule.vipFee : docBranchStdRule.regulerFee, 0);
+        return {
+          feeAmount: applyGlobalSurcharge(baseFee),
+          methodName: rawMethod || docBranchStdRule.methodName || resolvedMethodFallback,
+          patientCondition: condition,
+          serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+          ruleId: docBranchStdRule.id,
+        };
+      }
+    }
+  }
+
+  // Prioritas 3: Aturan khusus dokter (general / semua cabang) + metode + kondisi
   const specificDocMethodRule = rules.find(
-    r => r.doctorId === doctorId && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
+    r => r.doctorId === doctorId && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
   );
   if (specificDocMethodRule) {
     return {
@@ -1949,24 +2013,14 @@ async function calculateDoctorMethodFee(params: {
     };
   }
 
-  // Prioritas 2: Aturan khusus dokter pada metode ini kondisi STANDAR (plus surcharge global jika kondisi != STANDAR dan base > 0)
+  // Prioritas 4: Aturan khusus dokter (general / semua cabang) + metode + STANDAR (+ surcharge global jika kondisi != STANDAR)
   const specificDocStdRule = condition !== 'STANDAR'
-    ? rules.find(r => r.doctorId === doctorId && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR')
+    ? rules.find(r => r.doctorId === doctorId && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR')
     : undefined;
   if (specificDocStdRule) {
     const baseFee = parseNonNegativeFee(isVip ? specificDocStdRule.vipFee : specificDocStdRule.regulerFee, 0);
-    let finalFee = baseFee;
-    if (baseFee > 0) {
-      const globalCondRule = rules.find(r => isGlobal(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
-      const globalStdRule = rules.find(r => isGlobal(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR');
-      if (globalCondRule && globalStdRule) {
-        const cFee = parseNonNegativeFee(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee, 0);
-        const sFee = parseNonNegativeFee(isVip ? globalStdRule.vipFee : globalStdRule.regulerFee, 0);
-        finalFee = baseFee + Math.max(0, cFee - sFee);
-      }
-    }
     return {
-      feeAmount: finalFee,
+      feeAmount: applyGlobalSurcharge(baseFee),
       methodName: rawMethod || specificDocStdRule.methodName || resolvedMethodFallback,
       patientCondition: condition,
       serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
@@ -2025,9 +2079,38 @@ async function calculateDoctorMethodFee(params: {
     };
   }
 
-  // Prioritas 3: Aturan standar klinik (global) + metode + kondisi
+  // Prioritas 5: Aturan standar cabang (semua dokter) + cabang spesifik + metode + kondisi / STANDAR
+  if (targetBranch) {
+    const branchCondRule = rules.find(
+      r => isGlobal(r) && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
+    );
+    if (branchCondRule) {
+      return {
+        feeAmount: parseNonNegativeFee(isVip ? branchCondRule.vipFee : branchCondRule.regulerFee, 0),
+        methodName: rawMethod || branchCondRule.methodName || resolvedMethodFallback,
+        patientCondition: condition,
+        serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+        ruleId: branchCondRule.id,
+      };
+    }
+
+    const branchStdRule = rules.find(
+      r => isGlobal(r) && isExactBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR'
+    );
+    if (branchStdRule) {
+      return {
+        feeAmount: parseNonNegativeFee(isVip ? branchStdRule.vipFee : branchStdRule.regulerFee, 0),
+        methodName: rawMethod || branchStdRule.methodName || resolvedMethodFallback,
+        patientCondition: condition,
+        serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+        ruleId: branchStdRule.id,
+      };
+    }
+  }
+
+  // Prioritas 6: Aturan standar klinik (global semua dokter & semua cabang) + metode + kondisi
   const globalCondRule = rules.find(
-    r => isGlobal(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
+    r => isGlobal(r) && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
   );
   if (globalCondRule) {
     return {
@@ -2039,9 +2122,9 @@ async function calculateDoctorMethodFee(params: {
     };
   }
 
-  // Prioritas 4: Aturan standar klinik (global) + metode + STANDAR
+  // Prioritas 7: Aturan standar klinik (global semua dokter & semua cabang) + metode + STANDAR
   const globalStdRule = rules.find(
-    r => isGlobal(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR'
+    r => isGlobal(r) && isGlobalBranch(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR'
   );
   if (globalStdRule) {
     return {
@@ -2053,7 +2136,7 @@ async function calculateDoctorMethodFee(params: {
     };
   }
 
-  // Prioritas 5: Fallback ke doctorFeeRules lama atau default statis
+  // Prioritas 8: Fallback ke doctorFeeRules lama atau default statis
   return {
     feeAmount: legacyDocFee !== null ? parseNonNegativeFee(legacyDocFee, 0) : (isVip ? 350000 : 250000),
     methodName: resolvedMethodFallback,
@@ -2150,9 +2233,10 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
           ? rawProcCond
           : (nonStdExistingFeeCond || rawProcCond || 'STANDAR');
 
-      // Hitung fee dokter secara dinamis berdasarkan METODE tindakan & KONDISI pasien (Standar, Gemuk, Remaja, ABK, Dewasa)
+      // Hitung fee dokter secara dinamis berdasarkan DOKTER + CABANG + METODE + KONDISI pasien (Standar, Gemuk, Remaja, ABK, Dewasa)
       const feeCalc = await calculateDoctorMethodFee({
         doctorId: proc.doctorId,
+        branchCode: branch,
         methodType: method,
         patientCondition: effectiveProcCondition,
         isVip,
@@ -8149,6 +8233,7 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthRequest, res) => {
                 : ((efCond === 'GEMUK' || efCond === 'REMAJA' || efCond === 'ABK' || efCond === 'DEWASA') ? efCond : 'STANDAR');
             const feeCalc = await calculateDoctorMethodFee({
               doctorId: docId,
+              branchCode: ef.branchCode || targetBooking.branchCode || 'PUSAT',
               methodType: methodStr || targetBooking.methodType,
               patientCondition: preservedCond,
               isVip: catId === 2,
@@ -9626,11 +9711,13 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
         .where(and(eq(payments.invoiceId, targetInvoice.id), notInArray(payments.recognitionStatus, ['REFUNDED'])));
     }
 
-    // 2. Fetch Active Doctor Fee Rule and create Snapshot Doctor Fee Transaction based on Method & Condition
+    // 2. Fetch Active Doctor Fee Rule and create Snapshot Doctor Fee Transaction based on Branch, Method & Condition
     const methodForFee = methodType || proc.methodType || booking.methodType || 'Metode Glans Pro Bipolar Pensealer';
     const isVip = booking.patientCategoryId === 2;
+    const targetBranchForFee = proc.branchCode || booking.branchCode || resolveTargetBranch(req) || 'PUSAT';
     const feeCalc = await calculateDoctorMethodFee({
       doctorId: proc.doctorId,
+      branchCode: targetBranchForFee,
       methodType: methodForFee,
       patientCondition: resolvedCompleteCond,
       isVip,
@@ -9646,7 +9733,6 @@ app.post('/api/procedures/:id/complete', requireAuth, async (req: AuthRequest, r
 
     // Check if doctor fee transaction already exists
     const existingFee = await db.select().from(doctorFeeTransactions).where(eq(doctorFeeTransactions.procedureId, procedureId));
-    const targetBranchForFee = proc.branchCode || booking.branchCode || resolveTargetBranch(req) || 'PUSAT';
     if (existingFee.length === 0) {
       await db.insert(doctorFeeTransactions).values({
         feeNumber,
@@ -10721,7 +10807,7 @@ app.post('/api/doctor-fees/sync-master', requireAuth, async (req: AuthRequest, r
 // GET /api/doctor-method-fees
 app.get('/api/doctor-method-fees', async (req, res) => {
   try {
-    const { doctorId } = req.query;
+    const { doctorId, branchCode } = req.query;
     let query = db.select().from(doctorMethodFeeRules).orderBy(doctorMethodFeeRules.methodName, doctorMethodFeeRules.id);
     let rules = await query;
 
@@ -10734,13 +10820,31 @@ app.get('/api/doctor-method-fees', async (req, res) => {
       }
     }
 
-    const allDocs = await db.select().from(doctors);
-    const docMap = new Map(allDocs.map(d => [d.id, d.name]));
+    if (branchCode && branchCode !== 'ALL') {
+      if (branchCode === 'GLOBAL') {
+        rules = rules.filter(r => !normalizeRuleBranchCode(r.branchCode));
+      } else {
+        const targetB = normalizeRuleBranchCode(branchCode);
+        rules = rules.filter(r => !normalizeRuleBranchCode(r.branchCode) || normalizeRuleBranchCode(r.branchCode) === targetB);
+      }
+    }
 
-    const enriched = rules.map(r => ({
-      ...r,
-      doctorName: r.doctorId ? (docMap.get(r.doctorId) || `Dokter #${r.doctorId}`) : 'Semua Dokter (Default Standar Klinik)',
-    }));
+    const [allDocs, allBranches] = await Promise.all([
+      db.select().from(doctors),
+      db.select().from(branches),
+    ]);
+    const docMap = new Map(allDocs.map(d => [d.id, d.name]));
+    const branchMap = new Map(allBranches.map(b => [(b.code || '').toUpperCase().trim(), b.name]));
+
+    const enriched = rules.map(r => {
+      const bCode = normalizeRuleBranchCode(r.branchCode);
+      return {
+        ...r,
+        branchCode: bCode,
+        branchName: bCode ? (branchMap.get(bCode) || bCode) : 'Semua Cabang',
+        doctorName: r.doctorId ? (docMap.get(r.doctorId) || `Dokter #${r.doctorId}`) : 'Semua Dokter (Default Standar Klinik)',
+      };
+    });
 
     res.json(enriched);
   } catch (err: any) {
@@ -10756,13 +10860,15 @@ app.post('/api/doctor-method-fees', requireAuth, async (req: AuthRequest, res) =
       return res.status(403).json({ error: 'Staff tidak diizinkan mengubah aturan fee dokter' });
     }
 
-    const { doctorId, methodId, methodName, patientCondition, regulerFee, vipFee, description, isActive } = req.body;
+    const { doctorId, branchCode, methodId, methodName, patientCondition, regulerFee, vipFee, description, isActive } = req.body;
     if (!methodName || !methodName.trim()) {
       return res.status(400).json({ error: 'Nama metode khitan wajib diisi' });
     }
 
+    const normalizedBranch = normalizeRuleBranchCode(branchCode);
     const inserted = await db.insert(doctorMethodFeeRules).values({
-      doctorId: doctorId && doctorId !== 'ALL' ? Number(doctorId) : null,
+      doctorId: doctorId && doctorId !== 'ALL' && doctorId !== 'GLOBAL' ? Number(doctorId) : null,
+      branchCode: normalizedBranch,
       methodId: methodId ? Number(methodId) : null,
       methodName: methodName.trim(),
       patientCondition: (patientCondition || 'STANDAR').toUpperCase().trim(),
@@ -10772,7 +10878,7 @@ app.post('/api/doctor-method-fees', requireAuth, async (req: AuthRequest, res) =
       isActive: isActive !== undefined ? Boolean(isActive) : true,
     }).returning();
 
-    await recordAudit('CREATE', 'DOCTOR_METHOD_FEE_RULE', String(inserted[0].id), req.user?.email || 'Admin', `Tambah aturan fee metode ${methodName} (${patientCondition})`);
+    await recordAudit('CREATE', 'DOCTOR_METHOD_FEE_RULE', String(inserted[0].id), req.user?.email || 'Admin', `Tambah aturan fee metode ${methodName} (${patientCondition}, cabang: ${normalizedBranch || 'SEMUA'})`);
     res.json({ success: true, rule: inserted[0] });
   } catch (err: any) {
     console.error('Error in POST /api/doctor-method-fees:', err);
@@ -10793,10 +10899,11 @@ app.put('/api/doctor-method-fees/:id', requireAuth, async (req: AuthRequest, res
       return res.status(404).json({ error: 'Aturan fee metode tidak ditemukan' });
     }
 
-    const { doctorId, methodId, methodName, patientCondition, regulerFee, vipFee, description, isActive } = req.body;
+    const { doctorId, branchCode, methodId, methodName, patientCondition, regulerFee, vipFee, description, isActive } = req.body;
     const updateData: any = { updatedAt: new Date() };
 
-    if (doctorId !== undefined) updateData.doctorId = doctorId && doctorId !== 'ALL' ? Number(doctorId) : null;
+    if (doctorId !== undefined) updateData.doctorId = doctorId && doctorId !== 'ALL' && doctorId !== 'GLOBAL' ? Number(doctorId) : null;
+    if (branchCode !== undefined) updateData.branchCode = normalizeRuleBranchCode(branchCode);
     if (methodId !== undefined) updateData.methodId = methodId ? Number(methodId) : null;
     if (methodName !== undefined) updateData.methodName = methodName.trim();
     if (patientCondition !== undefined) updateData.patientCondition = patientCondition.toUpperCase().trim();
@@ -10854,19 +10961,24 @@ app.post('/api/doctor-method-fees/batch', requireAuth, async (req: AuthRequest, 
     for (const r of rules) {
       if (r.id) {
         // Update
-        await db.update(doctorMethodFeeRules).set({
+        const updatePayload: any = {
           regulerFee: parseNonNegativeFee(r.regulerFee, 0),
           vipFee: parseNonNegativeFee(r.vipFee, 0),
           patientCondition: (r.patientCondition || 'STANDAR').toUpperCase(),
           description: r.description || null,
           isActive: r.isActive !== undefined ? Boolean(r.isActive) : true,
           updatedAt: new Date(),
-        }).where(eq(doctorMethodFeeRules.id, Number(r.id)));
+        };
+        if (r.branchCode !== undefined) {
+          updatePayload.branchCode = normalizeRuleBranchCode(r.branchCode);
+        }
+        await db.update(doctorMethodFeeRules).set(updatePayload).where(eq(doctorMethodFeeRules.id, Number(r.id)));
         savedCount++;
       } else if (r.methodName) {
         // Insert new
         await db.insert(doctorMethodFeeRules).values({
-          doctorId: r.doctorId && r.doctorId !== 'ALL' ? Number(r.doctorId) : null,
+          doctorId: r.doctorId && r.doctorId !== 'ALL' && r.doctorId !== 'GLOBAL' ? Number(r.doctorId) : null,
+          branchCode: normalizeRuleBranchCode(r.branchCode),
           methodName: r.methodName.trim(),
           patientCondition: (r.patientCondition || 'STANDAR').toUpperCase(),
           regulerFee: parseNonNegativeFee(r.regulerFee, 250000),

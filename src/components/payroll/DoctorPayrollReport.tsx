@@ -224,19 +224,28 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
       const isVip = isFeeVip(f);
       const feeAmt = Number(f.feeAmount) || 0;
       const docIdNum = Number(f.doctorId);
+      const feeBranch = (f.branchCode || '').trim().toUpperCase();
+      const normRuleBranch = (b?: string | null) => {
+        const s = (b || '').trim().toUpperCase();
+        return !s || s === 'ALL' || s === 'GLOBAL' || s === 'SEMUA' ? null : s;
+      };
 
-      const effectiveByCond = new Map<string, { rate: number; isDocSpecific: boolean }>();
+      const effectiveByCond = new Map<string, { rate: number; priority: number }>();
       doctorMethodFees.forEach(r => {
         if (r.isActive === false) return;
         const isGlobal = r.doctorId === null || r.doctorId === 0 || r.doctorId === undefined;
         const isThisDoc = Number(r.doctorId) === docIdNum;
         if (!isGlobal && !isThisDoc) return;
+        const rBranch = normRuleBranch(r.branchCode);
+        const isExactBranch = Boolean(feeBranch && rBranch && rBranch === feeBranch);
+        if (rBranch && !isExactBranch) return;
         if (normalizeMethodLabel(r.methodName) !== methodLabel) return;
+        const priority = (isThisDoc ? 2 : 0) + (isExactBranch ? 1 : 0);
         const condKey = normalizeConditionLabel(r.patientCondition, (r.methodName || '').toLowerCase());
         const rate = Number(isVip ? r.vipFee : r.regulerFee) || 0;
         const prev = effectiveByCond.get(condKey);
-        if (!prev || (isThisDoc && !prev.isDocSpecific)) {
-          effectiveByCond.set(condKey, { rate, isDocSpecific: isThisDoc });
+        if (!prev || priority > prev.priority) {
+          effectiveByCond.set(condKey, { rate, priority });
         }
       });
 

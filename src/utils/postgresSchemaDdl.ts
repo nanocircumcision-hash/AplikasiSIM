@@ -368,6 +368,7 @@ CREATE TABLE IF NOT EXISTS public.doctor_fee_transactions (
 CREATE TABLE IF NOT EXISTS public.doctor_method_fee_rules (
     id SERIAL PRIMARY KEY,
     doctor_id INTEGER REFERENCES public.doctors(id) ON DELETE CASCADE,
+    branch_code TEXT,
     method_id INTEGER,
     method_name TEXT NOT NULL,
     patient_condition TEXT NOT NULL DEFAULT 'STANDAR',
