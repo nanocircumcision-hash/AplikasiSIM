@@ -7,7 +7,8 @@ import {
   Settings, RefreshCw, Layers, Search, Save, Edit3, Sliders,
   Check, Activity, Award, CreditCard, ChevronLeft, ChevronRight
 } from 'lucide-react';
-import { DoctorFeeTransaction, DoctorMethodFeeRule, PatientConditionType } from '../../types';
+import { DoctorFeeTransaction } from '../../types';
+import { DoctorMethodFeeRulesPanel } from './DoctorMethodFeeRulesPanel';
 
 const INDO_MONTHS = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -55,17 +56,12 @@ export const DoctorFeeView: React.FC = () => {
     doctorFees, 
     doctors, 
     patients,
-    doctorMethodFees,
     circumcisionMethods,
     updateDoctorFee,
     updateDoctorFeeStatus, 
     createDoctorFee,
     deleteDoctorFee,
     payDoctorFeesBatch,
-    saveDoctorMethodFeesBatch,
-    createDoctorMethodFeeRule,
-    updateDoctorMethodFeeRule,
-    deleteDoctorMethodFeeRule,
     syncDoctorMethodFeesWithPending,
     currentUser, 
     showToast 
@@ -82,15 +78,18 @@ export const DoctorFeeView: React.FC = () => {
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<'ALL' | 'PROCEDURE' | 'MANUAL_ADDITIONAL'>('ALL');
   const [selectedMethodFilter, setSelectedMethodFilter] = useState<string>('ALL');
 
-  // Filters for Method Rates Configuration
-  const [rateDoctorFilter, setRateDoctorFilter] = useState<string>('GLOBAL'); // 'GLOBAL' (semua dokter) or specific doctorId
-  const [searchMethodQuery, setSearchMethodQuery] = useState<string>('');
-  const [conditionFilter, setConditionFilter] = useState<string>('ALL'); // 'ALL' | 'STANDAR' | 'GEMUK' | 'ABK' | 'DEWASA'
+  // Track pending inline edits inside shared method fee rules panel
+  const [methodEditedCount, setMethodEditedCount] = useState<number>(0);
+  const [isSyncingPending, setIsSyncingPending] = useState<boolean>(false);
 
-  // Editable Method Rates local state (for fast responsive inline editing & batch saving)
-  const [editedRates, setEditedRates] = useState<Record<number, { regulerFee: number; vipFee: number; description?: string }>>({});
-  const [isSavingRates, setIsSavingRates] = useState(false);
-  const [isSyncingPending, setIsSyncingPending] = useState(false);
+  const handleSyncPendingFees = async () => {
+    try {
+      setIsSyncingPending(true);
+      await syncDoctorMethodFeesWithPending(selectedDoctorFilter === 'ALL' ? 'ALL' : selectedDoctorFilter);
+    } finally {
+      setIsSyncingPending(false);
+    }
+  };
 
   // Modal: Input Fee Tambahan Manual
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
@@ -103,18 +102,6 @@ export const DoctorFeeView: React.FC = () => {
     notes: '',
     patientId: '',
     status: 'APPROVED' as 'PENDING' | 'APPROVED',
-  });
-
-  // Modal: Tambah Aturan Metode Baru
-  const [isNewRuleModalOpen, setIsNewRuleModalOpen] = useState(false);
-  const [isSubmittingNewRule, setIsSubmittingNewRule] = useState(false);
-  const [newRuleForm, setNewRuleForm] = useState({
-    doctorId: 'GLOBAL',
-    methodName: 'Metode Glans Pro Bipolar Pensealer',
-    patientCondition: 'GEMUK',
-    regulerFee: 400000,
-    vipFee: 500000,
-    description: '',
   });
 
   // Modal: Batch Payment
@@ -356,51 +343,6 @@ export const DoctorFeeView: React.FC = () => {
   const approvedTotal = filteredFees.filter(f => f.status === 'APPROVED').reduce((acc, curr) => acc + curr.feeAmount, 0);
   const paidTotal = filteredFees.filter(f => f.status === 'PAID').reduce((acc, curr) => acc + curr.feeAmount, 0);
 
-  // ---------------- FILTERED METHOD RULES ----------------
-  const filteredMethodRules = useMemo(() => {
-    return doctorMethodFees.filter(r => {
-      // Doctor filter
-      if (rateDoctorFilter === 'GLOBAL' && r.doctorId !== null) return false;
-      if (rateDoctorFilter !== 'GLOBAL' && rateDoctorFilter !== 'ALL') {
-        if (r.doctorId !== Number(rateDoctorFilter) && r.doctorId !== null) return false;
-      }
-
-      // Condition filter
-      if (conditionFilter !== 'ALL' && r.patientCondition !== conditionFilter) return false;
-
-      // Search method query
-      if (searchMethodQuery.trim()) {
-        const q = searchMethodQuery.toLowerCase();
-        const m = (r.methodName || '').toLowerCase();
-        const c = (r.patientCondition || '').toLowerCase();
-        const d = (r.description || '').toLowerCase();
-        if (!m.includes(q) && !c.includes(q) && !d.includes(q)) return false;
-      }
-
-      return true;
-    });
-  }, [doctorMethodFees, rateDoctorFilter, conditionFilter, searchMethodQuery]);
-
-  // Group rules by Method Name
-  const groupedMethodRules = useMemo(() => {
-    const groups: Record<string, DoctorMethodFeeRule[]> = {};
-    for (const rule of filteredMethodRules) {
-      const key = rule.methodName || 'Metode Khitan Modern';
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(rule);
-    }
-    // Sort conditions inside each group: STANDAR -> GEMUK -> ABK -> DEWASA
-    const conditionOrder: Record<string, number> = { 'STANDAR': 1, 'GEMUK': 2, 'ABK': 3, 'DEWASA': 4 };
-    Object.keys(groups).forEach(key => {
-      groups[key].sort((a, b) => {
-        const ordA = conditionOrder[a.patientCondition] || 99;
-        const ordB = conditionOrder[b.patientCondition] || 99;
-        return ordA - ordB;
-      });
-    });
-    return groups;
-  }, [filteredMethodRules]);
-
   // ---------------- DOCTOR SUMMARY RECAP (RESPECTS MONTH QUALIFICATION) ----------------
   const doctorSummaries = useMemo(() => {
     return doctors.map(doc => {
@@ -611,100 +553,6 @@ export const DoctorFeeView: React.FC = () => {
     }
   };
 
-  // Local Rate Changes
-  const handleRateInputChange = (ruleId: number, field: 'regulerFee' | 'vipFee' | 'description', value: any) => {
-    setEditedRates(prev => {
-      const current = prev[ruleId] || {
-        regulerFee: doctorMethodFees.find(r => r.id === ruleId)?.regulerFee ?? 250000,
-        vipFee: doctorMethodFees.find(r => r.id === ruleId)?.vipFee ?? 350000,
-        description: doctorMethodFees.find(r => r.id === ruleId)?.description || '',
-      };
-      return {
-        ...prev,
-        [ruleId]: {
-          ...current,
-          [field]: field === 'description' ? value : Number(value),
-        }
-      };
-    });
-  };
-
-  const handleSaveAllEditedRates = async () => {
-    const ruleIds = Object.keys(editedRates).map(Number);
-    if (ruleIds.length === 0) {
-      showToast('Belum ada perubahan tarif yang dilakukan.', 'info');
-      return;
-    }
-
-    try {
-      setIsSavingRates(true);
-      const payload = ruleIds.map(id => {
-        const existing = doctorMethodFees.find(r => r.id === id);
-        return {
-          id,
-          ...existing,
-          ...editedRates[id],
-        };
-      });
-
-      const res = await saveDoctorMethodFeesBatch(payload, true);
-      if (res.success) {
-        setEditedRates({});
-      }
-    } finally {
-      setIsSavingRates(false);
-    }
-  };
-
-  const handleSyncPendingFees = async () => {
-    try {
-      setIsSyncingPending(true);
-      await syncDoctorMethodFeesWithPending(rateDoctorFilter === 'GLOBAL' ? 'ALL' : rateDoctorFilter);
-    } finally {
-      setIsSyncingPending(false);
-    }
-  };
-
-  const handleCreateNewRule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newRuleForm.methodName.trim()) {
-      showToast('Nama metode khitan wajib diisi', 'error');
-      return;
-    }
-
-    try {
-      setIsSubmittingNewRule(true);
-      const res = await createDoctorMethodFeeRule({
-        doctorId: newRuleForm.doctorId === 'GLOBAL' ? null : Number(newRuleForm.doctorId),
-        methodName: newRuleForm.methodName.trim(),
-        patientCondition: newRuleForm.patientCondition as PatientConditionType,
-        regulerFee: Number(newRuleForm.regulerFee),
-        vipFee: Number(newRuleForm.vipFee),
-        description: newRuleForm.description.trim() || undefined,
-        isActive: true,
-      });
-
-      if (res.success) {
-        setIsNewRuleModalOpen(false);
-        setNewRuleForm({
-          doctorId: 'GLOBAL',
-          methodName: 'Metode Glans Pro Bipolar Pensealer',
-          patientCondition: 'GEMUK',
-          regulerFee: 400000,
-          vipFee: 500000,
-          description: '',
-        });
-      }
-    } finally {
-      setIsSubmittingNewRule(false);
-    }
-  };
-
-  const handleDeleteRule = async (ruleId: number, methodName: string, condition: string) => {
-    if (!window.confirm(`Hapus aturan fee untuk ${methodName} (${condition})?`)) return;
-    await deleteDoctorMethodFeeRule(ruleId);
-  };
-
   const handleOpenBatchPayModal = (docId?: number, monthOverride?: string) => {
     if (docId) setBatchPayDoctorId(docId);
     setBatchPayMonthFilter(monthOverride ?? selectedMonthFilter);
@@ -761,8 +609,6 @@ export const DoctorFeeView: React.FC = () => {
     'ABK': { label: 'ABK (Khusus)', bg: 'bg-purple-50', text: 'text-purple-800', border: 'border-purple-200' },
     'DEWASA': { label: 'Dewasa', bg: 'bg-rose-50', text: 'text-rose-800', border: 'border-rose-200' },
   };
-
-  const editedCount = Object.keys(editedRates).length;
 
   return (
     <div className="space-y-4">
@@ -835,9 +681,9 @@ export const DoctorFeeView: React.FC = () => {
           <span className="ml-1 px-1.5 py-0.2 bg-indigo-100 text-indigo-800 rounded-md text-[10px] font-black uppercase">
             Glanspro & Nano Klemp
           </span>
-          {editedCount > 0 && (
+          {methodEditedCount > 0 && (
             <span className="px-1.5 py-0.2 bg-amber-500 text-white rounded-full text-[9px] font-black animate-pulse">
-              {editedCount} edit
+              {methodEditedCount} edit
             </span>
           )}
         </button>
@@ -1362,261 +1208,7 @@ export const DoctorFeeView: React.FC = () => {
 
       {/* ================= TAB 2: METHOD RATES CONFIGURATION ================= */}
       {activeTab === 'METHOD_RATES' && (
-        <div className="space-y-4">
-          {/* Info Banner */}
-          <div className="bg-gradient-to-r from-indigo-50 to-sky-50 p-4 rounded-2xl border border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="p-2 bg-indigo-600 text-white rounded-xl shadow-xs mt-0.5">
-                <Sliders className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-black text-indigo-950 uppercase tracking-wide">
-                  Aturan & Tarif Komisi Dokter Berdasarkan Metode Khitan
-                </h3>
-                <p className="text-xs text-indigo-800/80 font-medium mt-0.5">
-                  Dokter mendapatkan fee per tindakan berdasarkan metode yang dikerjakan (Glans Pro Bipolar Pensealer, Nano Klemp, dsb) serta variasi kondisi kasus (Gemuk, ABK, Dewasa, Standar) pada kelas Reguler & VIP.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => setIsNewRuleModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black shadow-xs transition-all cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>+ Tambah Metode / Aturan</span>
-              </button>
-
-              <button
-                onClick={handleSaveAllEditedRates}
-                disabled={isSavingRates || editedCount === 0}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-xs transition-all cursor-pointer"
-              >
-                <Save className="w-4 h-4" />
-                <span>{isSavingRates ? 'Menyimpan...' : `Simpan Tarif (${editedCount})`}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Controls Bar: Doctor Filter, Condition Filter, Search */}
-          <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-slate-500 uppercase">Lingkup Tarif:</span>
-                <select
-                  value={rateDoctorFilter}
-                  onChange={(e) => setRateDoctorFilter(e.target.value)}
-                  className="py-1.5 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
-                >
-                  <option value="GLOBAL">Semua Dokter (Tarif Standar Klinik)</option>
-                  <option value="ALL">Semua Aturan (Termasuk Khusus Dokter)</option>
-                  {doctors.map(d => (
-                    <option key={d.id} value={String(d.id)}>Khusus: {d.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-slate-500 uppercase">Filter Kasus:</span>
-                <select
-                  value={conditionFilter}
-                  onChange={(e) => setConditionFilter(e.target.value)}
-                  className="py-1.5 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
-                >
-                  <option value="ALL">Semua Kondisi Kasus</option>
-                  <option value="STANDAR">Standar (Normal)</option>
-                  <option value="GEMUK">Kasus Gemuk / Obesitas</option>
-                  <option value="ABK">Kasus ABK (Kebutuhan Khusus)</option>
-                  <option value="DEWASA">Kasus Pasien Dewasa</option>
-                </select>
-              </div>
-
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={searchMethodQuery}
-                  onChange={(e) => setSearchMethodQuery(e.target.value)}
-                  placeholder="Cari metode tindakan..."
-                  className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                />
-              </div>
-            </div>
-
-            <button
-              onClick={handleSyncPendingFees}
-              disabled={isSyncingPending}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg text-xs font-black transition-colors cursor-pointer border border-amber-200"
-              title="Perbarui nominal fee pada semua tindakan berstatus PENDING dengan tarif terbaru ini"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingPending ? 'animate-spin' : ''}`} />
-              <span>{isSyncingPending ? 'Menyinkronkan...' : 'Terapkan ke Transaksi PENDING'}</span>
-            </button>
-          </div>
-
-          {/* Grouped Method Rate Cards */}
-          <div className="space-y-4">
-            {Object.keys(groupedMethodRules).length === 0 ? (
-              <div className="bg-white p-12 text-center rounded-2xl border border-slate-200 text-slate-400 font-medium">
-                <Sliders className="w-10 h-10 mx-auto text-slate-300 mb-2" />
-                <p className="text-sm">Tidak ada aturan tarif metode khitan yang sesuai filter.</p>
-                <button
-                  onClick={() => setIsNewRuleModalOpen(true)}
-                  className="mt-3 px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold"
-                >
-                  Tambah Aturan Metode Baru
-                </button>
-              </div>
-            ) : (
-              Object.entries(groupedMethodRules).map(([methodName, rawRules]) => {
-                const rules = rawRules as DoctorMethodFeeRule[];
-                const isGlans = methodName.toLowerCase().includes('glans') || methodName.toLowerCase().includes('bipolar');
-                const isNano = methodName.toLowerCase().includes('nano') || methodName.toLowerCase().includes('klem');
-                return (
-                  <div key={methodName} className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                    {/* Method Group Header */}
-                    <div className="p-4 bg-slate-50/80 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <div className={`p-2 rounded-xl text-white ${
-                          isGlans ? 'bg-indigo-600' : isNano ? 'bg-sky-600' : 'bg-emerald-600'
-                        }`}>
-                          <Sparkles className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h4 className="text-sm font-black text-slate-900 tracking-tight">
-                            {methodName}
-                          </h4>
-                          <span className="text-[11px] text-slate-500 font-medium">
-                            {rules.length} variasi kasus terkonfigurasi (Gemuk, ABK, Dewasa, Standar)
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNewRuleForm({
-                              doctorId: 'GLOBAL',
-                              methodName: methodName,
-                              patientCondition: 'GEMUK',
-                              regulerFee: 400000,
-                              vipFee: 500000,
-                              description: '',
-                            });
-                            setIsNewRuleModalOpen(true);
-                          }}
-                          className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-[11px] font-black cursor-pointer transition-colors flex items-center gap-1"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Tambah Kasus</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Method Conditions Table */}
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-sm">
-                        <thead className="bg-white text-slate-400 text-[10px] font-black uppercase border-b border-slate-100">
-                          <tr>
-                            <th className="py-2.5 px-4 w-1/4">Kondisi / Kasus Klinis Pasien</th>
-                            <th className="py-2.5 px-4 w-1/4">Fee Pasien REGULER (Rp)</th>
-                            <th className="py-2.5 px-4 w-1/4">Fee Pasien VIP (Rp)</th>
-                            <th className="py-2.5 px-4 w-1/4 text-right">Aksi & Lingkup</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {rules.map((rule) => {
-                            const condBadge = CONDITION_BADGES[rule.patientCondition] || {
-                              label: rule.patientCondition,
-                              bg: 'bg-slate-100',
-                              text: 'text-slate-800',
-                              border: 'border-slate-200',
-                            };
-                            const isEdited = Boolean(editedRates[rule.id]);
-                            const curReg = editedRates[rule.id]?.regulerFee !== undefined ? editedRates[rule.id].regulerFee : rule.regulerFee;
-                            const curVip = editedRates[rule.id]?.vipFee !== undefined ? editedRates[rule.id].vipFee : rule.vipFee;
-
-                            return (
-                              <tr key={rule.id} className={`hover:bg-slate-50/60 transition-colors ${isEdited ? 'bg-amber-50/30' : ''}`}>
-                                <td className="py-3 px-4">
-                                  <div className="flex items-center gap-2">
-                                    <span className={`px-2.5 py-1 rounded-lg text-xs font-black border uppercase ${condBadge.bg} ${condBadge.text} ${condBadge.border}`}>
-                                      {condBadge.label}
-                                    </span>
-                                    {isEdited && (
-                                      <span className="text-[10px] text-amber-600 font-bold bg-amber-100 px-1.5 py-0.5 rounded">
-                                        Diedit
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[11px] text-slate-400 font-medium mt-1">
-                                    {rule.description || `Fee tindakan ${methodName} untuk ${condBadge.label}`}
-                                  </div>
-                                </td>
-
-                                <td className="py-3 px-4">
-                                  <div className="relative max-w-xs">
-                                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
-                                    <input
-                                      type="number"
-                                      step="5000"
-                                      min="0"
-                                      value={curReg}
-                                      onChange={(e) => handleRateInputChange(rule.id, 'regulerFee', e.target.value)}
-                                      className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-black text-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                                    />
-                                  </div>
-                                  <span className="text-[10px] text-slate-400 font-bold mt-0.5 block">
-                                    {formatRupiah(curReg)}
-                                  </span>
-                                </td>
-
-                                <td className="py-3 px-4">
-                                  <div className="relative max-w-xs">
-                                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
-                                    <input
-                                      type="number"
-                                      step="5000"
-                                      min="0"
-                                      value={curVip}
-                                      onChange={(e) => handleRateInputChange(rule.id, 'vipFee', e.target.value)}
-                                      className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-black text-amber-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                                    />
-                                  </div>
-                                  <span className="text-[10px] text-amber-600 font-bold mt-0.5 block">
-                                    {formatRupiah(curVip)}
-                                  </span>
-                                </td>
-
-                                <td className="py-3 px-4 text-right">
-                                  <div className="flex items-center justify-end gap-2">
-                                    <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                                      {rule.doctorName || 'Semua Dokter'}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteRule(rule.id, methodName, rule.patientCondition)}
-                                      className="p-1 text-slate-300 hover:text-rose-600 rounded-md transition-colors cursor-pointer"
-                                      title="Hapus Aturan Ini"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+        <DoctorMethodFeeRulesPanel onEditedCountChange={setMethodEditedCount} />
       )}
 
       {/* ================= TAB 3: DOCTOR SUMMARY & METHOD BREAKDOWN ================= */}
@@ -1817,177 +1409,6 @@ export const DoctorFeeView: React.FC = () => {
         </div>
       )}
 
-      {/* ================= MODAL: TAMBAH ATURAN METODE BARU ================= */}
-      {isNewRuleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-4 bg-gradient-to-r from-indigo-700 to-sky-700 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-white/10 rounded-lg">
-                  <Sliders className="w-5 h-5 text-indigo-200" />
-                </div>
-                <div>
-                  <h3 className="font-black text-sm uppercase tracking-wide">
-                    Tambah Aturan Fee Metode Baru
-                  </h3>
-                  <p className="text-[11px] text-indigo-200">
-                    Konfigurasi fee dokter per metode & kondisi kasus pasien
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsNewRuleModalOpen(false)}
-                className="text-white/70 hover:text-white p-1 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateNewRule} className="p-5 space-y-4">
-              {/* Nama Metode Khitan */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Nama Metode Tindakan Khitan <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newRuleForm.methodName}
-                  onChange={(e) => setNewRuleForm({ ...newRuleForm, methodName: e.target.value })}
-                  className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  placeholder="Contoh: Metode Glans Pro Bipolar Pensealer"
-                />
-                <div className="flex gap-1.5 mt-1.5 flex-wrap">
-                  {['Metode Glans Pro Bipolar Pensealer', 'Metode Tindakan Nano Klemp'].map(preset => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setNewRuleForm({ ...newRuleForm, methodName: preset })}
-                      className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-md text-[10px] font-medium transition-colors cursor-pointer"
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Kondisi / Kasus Pasien */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Kategori Kondisi Pasien <span className="text-rose-500">*</span>
-                </label>
-                <select
-                  required
-                  value={newRuleForm.patientCondition}
-                  onChange={(e) => setNewRuleForm({ ...newRuleForm, patientCondition: e.target.value })}
-                  className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="STANDAR">STANDAR (Anak Normal / Standar)</option>
-                  <option value="GEMUK">GEMUK (Kasus Anak Gemuk / Mikropenis / Buried)</option>
-                  <option value="ABK">ABK (Anak Berkebutuhan Khusus / Hiperaktif)</option>
-                  <option value="DEWASA">DEWASA (Pasien Usia Dewasa)</option>
-                </select>
-              </div>
-
-              {/* Fee Reguler & VIP */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Tarif Fee REGULER (Rp) <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="5000"
-                      required
-                      value={newRuleForm.regulerFee}
-                      onChange={(e) => setNewRuleForm({ ...newRuleForm, regulerFee: Number(e.target.value) })}
-                      className="w-full pl-8 pr-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <span className="text-[10px] text-slate-400 font-bold mt-0.5 block">
-                    {formatRupiah(newRuleForm.regulerFee)}
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Tarif Fee VIP (Rp) <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="5000"
-                      required
-                      value={newRuleForm.vipFee}
-                      onChange={(e) => setNewRuleForm({ ...newRuleForm, vipFee: Number(e.target.value) })}
-                      className="w-full pl-8 pr-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-black text-amber-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <span className="text-[10px] text-amber-600 font-bold mt-0.5 block">
-                    {formatRupiah(newRuleForm.vipFee)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Lingkup Dokter */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Berlaku Untuk Dokter
-                </label>
-                <select
-                  value={newRuleForm.doctorId}
-                  onChange={(e) => setNewRuleForm({ ...newRuleForm, doctorId: e.target.value })}
-                  className="w-full py-2 px-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="GLOBAL">Semua Dokter (Aturan Standar Klinik)</option>
-                  {doctors.map(d => (
-                    <option key={d.id} value={String(d.id)}>Khusus: {d.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Keterangan */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Keterangan Kasus / Catatan
-                </label>
-                <input
-                  type="text"
-                  value={newRuleForm.description}
-                  onChange={(e) => setNewRuleForm({ ...newRuleForm, description: e.target.value })}
-                  className="w-full py-2 px-3 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  placeholder="Contoh: Kasus penyulit anak obesitas dengan teknik hemostatis ganda"
-                />
-              </div>
-
-              {/* Buttons */}
-              <div className="pt-2 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsNewRuleModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-50 cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingNewRule}
-                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-md cursor-pointer transition-all flex items-center gap-1.5"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{isSubmittingNewRule ? 'Menyimpan...' : 'Simpan Aturan Baru'}</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* ================= MODAL: INPUT FEE TAMBAHAN MANUAL ================= */}
       {isManualModalOpen && (

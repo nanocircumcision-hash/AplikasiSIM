@@ -300,59 +300,80 @@ export const CircumcisionProcedureView: React.FC<CircumcisionProcedureViewProps>
     additionalNotes: selectedProc?.additionalNotes || '',
   });
 
-  // Estimasi Fee Dokter Operator berdasarkan Pengaturan Master Dokter & Metode Tindakan
+  // Estimasi Fee Dokter Operator menggunakan sumber kebenaran tunggal: Pengaturan Tarif per Metode Tindakan
   const estimatedDoctorFee = React.useMemo(() => {
     if (!selectedProc) return null;
     const isVip = selectedProc.categoryCode === 'VIP' || selectedProc.patientCategoryId === 2;
-    const currentMethod = formData.methodType || selectedProc.methodType || '';
-    const currentCond = formData.patientCondition || 'STANDAR';
-
-    // 1. Ambil data dokter yang ditugaskan dari Master Dokter
+    const currentMethod = (formData.methodType || selectedProc.methodType || '').trim();
+    const currentCond = (formData.patientCondition || 'STANDAR').toUpperCase().trim();
     const assignedDoctor = doctors.find(d => d.id === selectedProc.doctorId);
 
-    // 2. Ambil tarif fee yang diatur di menu Dokter & Nakes
-    const docMasterVipFee = assignedDoctor?.vipFee !== undefined && assignedDoctor?.vipFee !== null
-      ? Number(assignedDoctor.vipFee)
-      : 350000;
-    const docMasterRegFee = assignedDoctor?.regulerFee !== undefined && assignedDoctor?.regulerFee !== null
-      ? Number(assignedDoctor.regulerFee)
-      : 250000;
+    const matchMethodName = (ruleMethodName: string, targetName: string) => {
+      const r = (ruleMethodName || '').toLowerCase();
+      const t = (targetName || '').toLowerCase();
+      if (!t) return false;
+      if (r === t) return true;
+      if ((t.includes('bipolar') || t.includes('glans') || t.includes('pensealer')) &&
+          (r.includes('bipolar') || r.includes('glans') || r.includes('pensealer'))) return true;
+      if ((t.includes('nano') || t.includes('klem')) && (r.includes('nano') || r.includes('klem') || r.includes('klemp'))) return true;
+      if (t.includes('ring') && r.includes('ring')) return true;
+      if ((t.includes('klasik') || t.includes('konvensional') || t.includes('jahit')) &&
+          (r.includes('klasik') || r.includes('konvensional') || r.includes('jahit'))) return true;
+      return r.includes(t) || t.includes(r);
+    };
 
-    // 3. Cek apakah ada custom rule per paket untuk dokter ini
-    const customPkgRule = assignedDoctor?.feeRules?.find(r => 
-      r.packageId === selectedProc.packageId && 
-      r.patientCategoryId === (isVip ? 2 : 1) && 
-      r.isActive
+    const activeRules = doctorMethodFees.filter(r => r.isActive !== false);
+    const isGlobal = (r: typeof doctorMethodFees[number]) => r.doctorId === null || r.doctorId === 0 || r.doctorId === undefined;
+
+    // 1. Aturan khusus dokter + metode + kondisi
+    const docCondRule = activeRules.find(
+      r => r.doctorId === selectedProc.doctorId && matchMethodName(r.methodName, currentMethod) && r.patientCondition === currentCond
+    );
+    // 2. Aturan khusus dokter + metode + STANDAR
+    const docStdRule = currentCond !== 'STANDAR'
+      ? activeRules.find(r => r.doctorId === selectedProc.doctorId && matchMethodName(r.methodName, currentMethod) && r.patientCondition === 'STANDAR')
+      : undefined;
+    // 3. Aturan global + metode + kondisi / STANDAR
+    const globalCondRule = activeRules.find(
+      r => isGlobal(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === currentCond
+    );
+    const globalStdRule = activeRules.find(
+      r => isGlobal(r) && matchMethodName(r.methodName, currentMethod) && r.patientCondition === 'STANDAR'
     );
 
-    let baseDoctorFee = customPkgRule 
-      ? Number(customPkgRule.feeAmount) 
-      : (isVip ? docMasterVipFee : docMasterRegFee);
+    // Fallback data lama (untuk safeguard Rp 0 atau bila belum ada aturan metode)
+    const customPkgRule = assignedDoctor?.feeRules?.find(
+      r => r.packageId === selectedProc.packageId && r.patientCategoryId === (isVip ? 2 : 1) && r.isActive
+    );
+    const legacyFee = customPkgRule
+      ? Number(customPkgRule.feeAmount)
+      : (isVip
+          ? (assignedDoctor?.vipFee !== undefined && assignedDoctor?.vipFee !== null ? Number(assignedDoctor.vipFee) : null)
+          : (assignedDoctor?.regulerFee !== undefined && assignedDoctor?.regulerFee !== null ? Number(assignedDoctor.regulerFee) : null));
 
-    // 4. Tambahan jika ada kondisi kasus khusus (GEMUK, ABK, DEWASA) dan fee dasar dokter > 0
-    let conditionSurcharge = 0;
-    if (currentCond !== 'STANDAR' && baseDoctorFee > 0) {
-      const m = currentMethod.toLowerCase();
-      const matchCondRule = doctorMethodFees.find(r => {
-        if (r.doctorId) return false;
-        const rm = (r.methodName || '').toLowerCase();
-        const matchName = rm === m || (m.includes('glans') && rm.includes('glans')) || (m.includes('nano') && rm.includes('nano')) || rm.includes(m) || m.includes(rm);
-        return matchName && r.patientCondition === currentCond;
-      });
-      const matchStandarRule = doctorMethodFees.find(r => {
-        if (r.doctorId) return false;
-        const rm = (r.methodName || '').toLowerCase();
-        const matchName = rm === m || (m.includes('glans') && rm.includes('glans')) || (m.includes('nano') && rm.includes('nano')) || rm.includes(m) || m.includes(rm);
-        return matchName && r.patientCondition === 'STANDAR';
-      });
-      if (matchCondRule && matchStandarRule) {
-        const condFee = isVip ? matchCondRule.vipFee : matchCondRule.regulerFee;
-        const stdFee = isVip ? matchStandarRule.vipFee : matchStandarRule.regulerFee;
-        conditionSurcharge = Math.max(0, condFee - stdFee);
+    let finalFeeAmount: number;
+    if (docCondRule) {
+      finalFeeAmount = Number(isVip ? docCondRule.vipFee : docCondRule.regulerFee) || 0;
+    } else if (docStdRule) {
+      const baseFee = Number(isVip ? docStdRule.vipFee : docStdRule.regulerFee) || 0;
+      let surcharge = 0;
+      if (baseFee > 0 && globalCondRule && globalStdRule) {
+        const cFee = Number(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee) || 0;
+        const sFee = Number(isVip ? globalStdRule.vipFee : globalStdRule.regulerFee) || 0;
+        surcharge = Math.max(0, cFee - sFee);
       }
+      finalFeeAmount = baseFee + surcharge;
+    } else if (legacyFee === 0) {
+      finalFeeAmount = 0;
+    } else if (globalCondRule) {
+      finalFeeAmount = Number(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee) || 0;
+    } else if (globalStdRule) {
+      finalFeeAmount = Number(isVip ? globalStdRule.vipFee : globalStdRule.regulerFee) || 0;
+    } else if (legacyFee !== null) {
+      finalFeeAmount = legacyFee;
+    } else {
+      finalFeeAmount = isVip ? 350000 : 250000;
     }
-
-    const finalFeeAmount = baseDoctorFee + conditionSurcharge;
 
     return {
       feeAmount: finalFeeAmount,

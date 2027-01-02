@@ -661,34 +661,8 @@ async function seedInitialData() {
             AND "vip_fee" = 450000
         `);
 
-        // Sinkronkan transaksi fee dokter berstatus PENDING dengan fee master dokter yang berlaku
-        const allDocsForSync = await db.select().from(doctors);
-        const allFeeRules = await db.select().from(doctorFeeRules).where(eq(doctorFeeRules.isActive, true)).orderBy(desc(doctorFeeRules.id));
-        for (const d of allDocsForSync) {
-          const docRules = allFeeRules.filter(f => f.doctorId === d.id);
-          const vipRule = docRules.find(f => f.patientCategoryId === 2);
-          const regRule = docRules.find(f => f.patientCategoryId === 1);
-          const docVip = vipRule ? vipRule.feeAmount : 350000;
-          const docReg = regRule ? regRule.feeAmount : 250000;
-          await pool.query(`
-            UPDATE "doctor_fee_transactions"
-            SET "fee_amount" = $1
-            WHERE "doctor_id" = $2 
-              AND "status" = 'PENDING'
-              AND "fee_type" != 'MANUAL_ADDITIONAL'
-              AND ("service_type" = 'VIP' OR "patient_category_id" = 2)
-              AND ("patient_condition" = 'STANDAR' OR "patient_condition" IS NULL)
-          `, [docVip, d.id]);
-          await pool.query(`
-            UPDATE "doctor_fee_transactions"
-            SET "fee_amount" = $1
-            WHERE "doctor_id" = $2 
-              AND "status" = 'PENDING'
-              AND "fee_type" != 'MANUAL_ADDITIONAL'
-              AND ("service_type" = 'REGULER' OR "patient_category_id" = 1 OR "patient_category_id" IS NULL)
-              AND ("patient_condition" = 'STANDAR' OR "patient_condition" IS NULL)
-          `, [docReg, d.id]);
-        }
+        // Sinkronkan transaksi fee dokter berstatus PENDING menggunakan sumber kebenaran tunggal (doctor_method_fee_rules)
+        await syncDoctorFeesWithReports('ALL');
       } catch (normErr) {
         console.warn('Notice normalizing doctor method and pending fees:', normErr);
       }
@@ -1896,7 +1870,7 @@ function parseNonNegativeFee(val: unknown, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
 }
 
-// Helper untuk menghitung fee dokter per tindakan berdasarkan data Master Dokter & Nakes
+// Helper untuk menghitung fee dokter per tindakan dengan doctor_method_fee_rules sebagai sumber kebenaran tunggal
 async function calculateDoctorMethodFee(params: {
   doctorId: number;
   methodType?: string | null;
@@ -1917,40 +1891,7 @@ async function calculateDoctorMethodFee(params: {
     condition = rawCond;
   }
 
-  // 2. Cek apakah ada doctorFeeRules custom terbaru untuk dokter dan paket ini
-  let specificDocFee: number | null = null;
-  if (doctorId && params.fallbackPackageId) {
-    try {
-      const feeRules = await db.select().from(doctorFeeRules).where(and(
-        eq(doctorFeeRules.doctorId, doctorId),
-        eq(doctorFeeRules.packageId, params.fallbackPackageId),
-        eq(doctorFeeRules.patientCategoryId, isVip ? 2 : 1),
-        eq(doctorFeeRules.isActive, true)
-      )).orderBy(desc(doctorFeeRules.id));
-      if (feeRules.length > 0) {
-        specificDocFee = feeRules[0].feeAmount;
-      }
-    } catch {}
-  }
-
-  // Fee master dokter dari menu Dokter & Nakes (doctorFeeRules terbaru)
-  let docMasterFee = isVip ? 350000 : 250000;
-  if (doctorId) {
-    try {
-      const docRules = await db.select().from(doctorFeeRules).where(and(
-        eq(doctorFeeRules.doctorId, doctorId),
-        eq(doctorFeeRules.patientCategoryId, isVip ? 2 : 1),
-        eq(doctorFeeRules.isActive, true)
-      )).orderBy(desc(doctorFeeRules.id));
-      if (docRules.length > 0) {
-        docMasterFee = docRules[0].feeAmount;
-      }
-    } catch {}
-  }
-
-  const baseDoctorFee = specificDocFee !== null ? specificDocFee : docMasterFee;
-
-  // 3. Ambil seluruh aturan fee metode yang aktif untuk menghitung surcharge kasus khusus jika bukan STANDAR
+  // 2. Ambil seluruh aturan fee metode yang aktif (sumber kebenaran tunggal: Pengaturan Tarif per Metode Tindakan)
   let rules: any[] = [];
   try {
     rules = await db.select().from(doctorMethodFeeRules)
@@ -1971,9 +1912,6 @@ async function calculateDoctorMethodFee(params: {
     if ((t.includes('nano') || t.includes('klem')) && (t.includes('klem') || t.includes('klemp') || t.includes('sealer'))) {
       if (r.includes('nano') || r.includes('klem') || r.includes('klemp')) return true;
     }
-    if (t.includes('laser') || t.includes('cauter')) {
-      if (r.includes('laser') || r.includes('cauter')) return true;
-    }
     if (t.includes('ring')) {
       if (r.includes('ring')) return true;
     }
@@ -1983,33 +1921,118 @@ async function calculateDoctorMethodFee(params: {
     return r.includes(t) || t.includes(r);
   };
 
-  // Cek apakah ada aturan yang spesifik didedikasikan untuk dokter ini (r.doctorId === doctorId)
-  const specificDocMethodRule = rules.find(r => r.doctorId === doctorId && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
+  const isGlobal = (r: any) => r.doctorId === null || r.doctorId === 0 || r.doctorId === undefined;
+  const resolvedMethodFallback = rawMethod || 'Metode Khitan Modern';
 
-  let finalFeeAmount = baseDoctorFee;
-  let resolvedMethodName = rawMethod || 'Metode Khitan Modern';
-
+  // Prioritas 1: Aturan khusus dokter + metode + kondisi
+  const specificDocMethodRule = rules.find(
+    r => r.doctorId === doctorId && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
+  );
   if (specificDocMethodRule) {
-    finalFeeAmount = isVip ? specificDocMethodRule.vipFee : specificDocMethodRule.regulerFee;
-    resolvedMethodName = rawMethod || specificDocMethodRule.methodName;
-  } else if (condition !== 'STANDAR' && baseDoctorFee > 0) {
-    // Tambahkan surcharge kondisi khusus hanya bila fee dasar dokter > 0 (dokter ber-fee Rp 0 tetap Rp 0)
-    const condRule = rules.find(r => (r.doctorId === null || r.doctorId === 0) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
-    const stdRule = rules.find(r => (r.doctorId === null || r.doctorId === 0) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR');
-    if (condRule && stdRule) {
-      const cFee = isVip ? condRule.vipFee : condRule.regulerFee;
-      const sFee = isVip ? stdRule.vipFee : stdRule.regulerFee;
-      const surcharge = Math.max(0, cFee - sFee);
-      finalFeeAmount = baseDoctorFee + surcharge;
-    }
+    return {
+      feeAmount: parseNonNegativeFee(isVip ? specificDocMethodRule.vipFee : specificDocMethodRule.regulerFee, 0),
+      methodName: rawMethod || specificDocMethodRule.methodName || resolvedMethodFallback,
+      patientCondition: condition,
+      serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+      ruleId: specificDocMethodRule.id,
+    };
   }
 
+  // Prioritas 2: Aturan khusus dokter pada metode ini kondisi STANDAR (plus surcharge global jika kondisi != STANDAR dan base > 0)
+  const specificDocStdRule = condition !== 'STANDAR'
+    ? rules.find(r => r.doctorId === doctorId && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR')
+    : undefined;
+  if (specificDocStdRule) {
+    const baseFee = parseNonNegativeFee(isVip ? specificDocStdRule.vipFee : specificDocStdRule.regulerFee, 0);
+    let finalFee = baseFee;
+    if (baseFee > 0) {
+      const globalCondRule = rules.find(r => isGlobal(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition);
+      const globalStdRule = rules.find(r => isGlobal(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR');
+      if (globalCondRule && globalStdRule) {
+        const cFee = parseNonNegativeFee(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee, 0);
+        const sFee = parseNonNegativeFee(isVip ? globalStdRule.vipFee : globalStdRule.regulerFee, 0);
+        finalFee = baseFee + Math.max(0, cFee - sFee);
+      }
+    }
+    return {
+      feeAmount: finalFee,
+      methodName: rawMethod || specificDocStdRule.methodName || resolvedMethodFallback,
+      patientCondition: condition,
+      serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+      ruleId: specificDocStdRule.id,
+    };
+  }
+
+  // Ambil aturan lama doctor_fee_rules (hanya untuk safeguard Rp 0 dan fallback jika belum ada aturan metode)
+  let legacyDocFee: number | null = null;
+  if (doctorId) {
+    try {
+      if (params.fallbackPackageId) {
+        const pkgRules = await db.select().from(doctorFeeRules).where(and(
+          eq(doctorFeeRules.doctorId, doctorId),
+          eq(doctorFeeRules.packageId, params.fallbackPackageId),
+          eq(doctorFeeRules.patientCategoryId, isVip ? 2 : 1),
+          eq(doctorFeeRules.isActive, true)
+        )).orderBy(desc(doctorFeeRules.id));
+        if (pkgRules.length > 0) legacyDocFee = pkgRules[0].feeAmount;
+      }
+      if (legacyDocFee === null) {
+        const docRules = await db.select().from(doctorFeeRules).where(and(
+          eq(doctorFeeRules.doctorId, doctorId),
+          eq(doctorFeeRules.patientCategoryId, isVip ? 2 : 1),
+          eq(doctorFeeRules.isActive, true)
+        )).orderBy(desc(doctorFeeRules.id));
+        if (docRules.length > 0) legacyDocFee = docRules[0].feeAmount;
+      }
+    } catch {}
+  }
+
+  // Safeguard: Jika dokter secara eksplisit diset Rp 0 di data lama dan belum punya override per metode, pertahankan Rp 0
+  if (legacyDocFee === 0) {
+    return {
+      feeAmount: 0,
+      methodName: resolvedMethodFallback,
+      patientCondition: condition,
+      serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+      ruleId: undefined,
+    };
+  }
+
+  // Prioritas 3: Aturan standar klinik (global) + metode + kondisi
+  const globalCondRule = rules.find(
+    r => isGlobal(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === condition
+  );
+  if (globalCondRule) {
+    return {
+      feeAmount: parseNonNegativeFee(isVip ? globalCondRule.vipFee : globalCondRule.regulerFee, 0),
+      methodName: rawMethod || globalCondRule.methodName || resolvedMethodFallback,
+      patientCondition: condition,
+      serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+      ruleId: globalCondRule.id,
+    };
+  }
+
+  // Prioritas 4: Aturan standar klinik (global) + metode + STANDAR
+  const globalStdRule = rules.find(
+    r => isGlobal(r) && matchMethod(r.methodName, rawMethod) && r.patientCondition === 'STANDAR'
+  );
+  if (globalStdRule) {
+    return {
+      feeAmount: parseNonNegativeFee(isVip ? globalStdRule.vipFee : globalStdRule.regulerFee, 0),
+      methodName: rawMethod || globalStdRule.methodName || resolvedMethodFallback,
+      patientCondition: condition,
+      serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
+      ruleId: globalStdRule.id,
+    };
+  }
+
+  // Prioritas 5: Fallback ke doctorFeeRules lama atau default statis
   return {
-    feeAmount: finalFeeAmount,
-    methodName: resolvedMethodName,
+    feeAmount: legacyDocFee !== null ? parseNonNegativeFee(legacyDocFee, 0) : (isVip ? 350000 : 250000),
+    methodName: resolvedMethodFallback,
     patientCondition: condition,
     serviceType: (isVip ? 'VIP' : 'REGULER') as 'VIP' | 'REGULER',
-    ruleId: specificDocMethodRule?.id,
+    ruleId: undefined,
   };
 }
 
