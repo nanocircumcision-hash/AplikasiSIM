@@ -11,6 +11,7 @@ import { NanoMasterLogo, PrintDocumentIcon } from '../common/PrintIcons';
 import { printElementById, openElementInNewTab } from '../../utils/universalPrintHelper';
 import { downloadElementAsPdf } from '../../utils/pdfHelper';
 import { DoctorPayrollReport } from './DoctorPayrollReport';
+import { MonthPeriodPicker } from '../common/MonthPeriodPicker';
 import { TimePicker24h } from '../common/TimePicker24h';
 
 export const PayrollView: React.FC = () => {
@@ -553,18 +554,14 @@ export const PayrollView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
-            <Calendar className="w-4 h-4 text-slate-400" />
-            <input
-              type="month"
-              value={selectedPeriod}
-              onChange={(e) => {
-                setSelectedPeriod(e.target.value);
-                setGenerateForm(prev => ({ ...prev, periodMonth: e.target.value }));
-              }}
-              className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
-            />
-          </div>
+          <MonthPeriodPicker
+            label="Periode:"
+            value={selectedPeriod}
+            onChange={(val) => {
+              setSelectedPeriod(val);
+              setGenerateForm(prev => ({ ...prev, periodMonth: val }));
+            }}
+          />
 
           {canManageOvertime && (
             <button
@@ -1036,12 +1033,10 @@ export const PayrollView: React.FC = () => {
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Periode Bulan:
                   </label>
-                  <input
-                    type="month"
-                    required
+                  <MonthPeriodPicker
+                    variant="field"
                     value={generateForm.periodMonth}
-                    onChange={(e) => setGenerateForm({ ...generateForm, periodMonth: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    onChange={(val) => setGenerateForm({ ...generateForm, periodMonth: val })}
                   />
                 </div>
 

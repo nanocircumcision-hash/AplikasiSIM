@@ -10,6 +10,7 @@ import { NanoMasterLogo, PrintReportIcon } from '../common/PrintIcons';
 import { printElementById, openElementInNewTab } from '../../utils/universalPrintHelper';
 import { downloadElementAsPdf } from '../../utils/pdfHelper';
 import { downloadCsv, CsvCell } from '../../utils/csvHelper';
+import { MonthPeriodPicker } from '../common/MonthPeriodPicker';
 import { canViewRevenueAndProfit } from '../../utils/permissionUtils';
 
 interface MonthlyExpenseSummaryItem {
@@ -1454,12 +1455,10 @@ export const ExpenseListView: React.FC = () => {
                   <label className="block text-[11px] font-black text-slate-600 uppercase mb-1">
                     Periode Bulan (Potong Omzet):
                   </label>
-                  <input
-                    type="month"
-                    required
+                  <MonthPeriodPicker
+                    variant="field"
                     value={accountingPeriod}
-                    onChange={(e) => setAccountingPeriod(e.target.value)}
-                    className="w-full py-2 px-3 bg-sky-50 border border-sky-200 rounded-xl text-xs font-bold text-sky-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    onChange={setAccountingPeriod}
                   />
                 </div>
               </div>

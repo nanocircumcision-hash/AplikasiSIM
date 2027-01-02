@@ -661,8 +661,7 @@ async function seedInitialData() {
             AND "vip_fee" = 450000
         `);
 
-        // Sinkronkan transaksi fee dokter berstatus PENDING menggunakan sumber kebenaran tunggal (doctor_method_fee_rules)
-        await syncDoctorFeesWithReports('ALL');
+        // Transaksi fee dokter PENDING akan disinkronkan sekali setelah seedInitialData() selesai di initDatabaseAndSeed()
       } catch (normErr) {
         console.warn('Notice normalizing doctor method and pending fees:', normErr);
       }
@@ -1880,6 +1879,8 @@ async function calculateDoctorMethodFee(params: {
   preConditionNotes?: string;
   notes?: string;
   fallbackPackageId?: number;
+  preloadedMethodRules?: any[];
+  preloadedDoctorFeeRules?: any[];
 }) {
   const { doctorId, isVip = false } = params;
   const rawMethod = (params.methodType || '').trim();
@@ -1892,13 +1893,15 @@ async function calculateDoctorMethodFee(params: {
   }
 
   // 2. Ambil seluruh aturan fee metode yang aktif (sumber kebenaran tunggal: Pengaturan Tarif per Metode Tindakan)
-  let rules: any[] = [];
-  try {
-    rules = await db.select().from(doctorMethodFeeRules)
-      .where(eq(doctorMethodFeeRules.isActive, true))
-      .orderBy(desc(doctorMethodFeeRules.id));
-  } catch (err) {
-    console.warn('Notice loading doctorMethodFeeRules:', err);
+  let rules: any[] = params.preloadedMethodRules || [];
+  if (!params.preloadedMethodRules) {
+    try {
+      rules = await db.select().from(doctorMethodFeeRules)
+        .where(eq(doctorMethodFeeRules.isActive, true))
+        .orderBy(desc(doctorMethodFeeRules.id));
+    } catch (err) {
+      console.warn('Notice loading doctorMethodFeeRules:', err);
+    }
   }
 
   const matchMethod = (ruleMethodName: string, targetName: string) => {
@@ -1966,25 +1969,41 @@ async function calculateDoctorMethodFee(params: {
   // Ambil aturan lama doctor_fee_rules (hanya untuk safeguard Rp 0 dan fallback jika belum ada aturan metode)
   let legacyDocFee: number | null = null;
   if (doctorId) {
-    try {
+    const targetCatId = isVip ? 2 : 1;
+    if (params.preloadedDoctorFeeRules) {
       if (params.fallbackPackageId) {
-        const pkgRules = await db.select().from(doctorFeeRules).where(and(
-          eq(doctorFeeRules.doctorId, doctorId),
-          eq(doctorFeeRules.packageId, params.fallbackPackageId),
-          eq(doctorFeeRules.patientCategoryId, isVip ? 2 : 1),
-          eq(doctorFeeRules.isActive, true)
-        )).orderBy(desc(doctorFeeRules.id));
-        if (pkgRules.length > 0) legacyDocFee = pkgRules[0].feeAmount;
+        const pkgRule = params.preloadedDoctorFeeRules.find(
+          r => r.doctorId === doctorId && r.packageId === params.fallbackPackageId && r.patientCategoryId === targetCatId && r.isActive
+        );
+        if (pkgRule) legacyDocFee = pkgRule.feeAmount;
       }
       if (legacyDocFee === null) {
-        const docRules = await db.select().from(doctorFeeRules).where(and(
-          eq(doctorFeeRules.doctorId, doctorId),
-          eq(doctorFeeRules.patientCategoryId, isVip ? 2 : 1),
-          eq(doctorFeeRules.isActive, true)
-        )).orderBy(desc(doctorFeeRules.id));
-        if (docRules.length > 0) legacyDocFee = docRules[0].feeAmount;
+        const docRule = params.preloadedDoctorFeeRules.find(
+          r => r.doctorId === doctorId && r.patientCategoryId === targetCatId && r.isActive
+        );
+        if (docRule) legacyDocFee = docRule.feeAmount;
       }
-    } catch {}
+    } else {
+      try {
+        if (params.fallbackPackageId) {
+          const pkgRules = await db.select().from(doctorFeeRules).where(and(
+            eq(doctorFeeRules.doctorId, doctorId),
+            eq(doctorFeeRules.packageId, params.fallbackPackageId),
+            eq(doctorFeeRules.patientCategoryId, targetCatId),
+            eq(doctorFeeRules.isActive, true)
+          )).orderBy(desc(doctorFeeRules.id));
+          if (pkgRules.length > 0) legacyDocFee = pkgRules[0].feeAmount;
+        }
+        if (legacyDocFee === null) {
+          const docRules = await db.select().from(doctorFeeRules).where(and(
+            eq(doctorFeeRules.doctorId, doctorId),
+            eq(doctorFeeRules.patientCategoryId, targetCatId),
+            eq(doctorFeeRules.isActive, true)
+          )).orderBy(desc(doctorFeeRules.id));
+          if (docRules.length > 0) legacyDocFee = docRules[0].feeAmount;
+        }
+      } catch {}
+    }
   }
 
   // Safeguard: Jika dokter secara eksplisit diset Rp 0 di data lama dan belum punya override per metode, pertahankan Rp 0
@@ -2036,8 +2055,17 @@ async function calculateDoctorMethodFee(params: {
   };
 }
 
+// Concurrency guard agar sinkronisasi fee dokter tidak menumpuk di pool koneksi
+let activeAllDoctorFeeSync: Promise<{ createdCount: number; updatedCount: number; syncedExpenseCount: number }> | null = null;
+
 // Sinkronisasi otomatis data fee dokter dengan tindakan medis khitan dan laporan keuangan (Profit & Loss / Payroll)
 async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
+  const isFullSync = !targetDoctorId || targetDoctorId === 'ALL';
+  if (isFullSync && activeAllDoctorFeeSync) {
+    return activeAllDoctorFeeSync;
+  }
+
+  const runSync = async () => {
   let createdCount = 0;
   let updatedCount = 0;
   let syncedExpenseCount = 0;
@@ -2055,6 +2083,29 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
     const docMap = new Map(allDoctors.map(d => [d.id, d]));
     const allPatients = await db.select().from(patients);
     const patientMap = new Map(allPatients.map(p => [p.id, p]));
+    // Preload seluruh aturan tarif & transaksi fee sekali saja untuk mencegah N+1 query storm
+    const preloadedMethodRules = await db.select().from(doctorMethodFeeRules)
+      .where(eq(doctorMethodFeeRules.isActive, true))
+      .orderBy(desc(doctorMethodFeeRules.id));
+    const preloadedDoctorFeeRules = await db.select().from(doctorFeeRules)
+      .where(eq(doctorFeeRules.isActive, true))
+      .orderBy(desc(doctorFeeRules.id));
+    const allFeeTxns = await db.select().from(doctorFeeTransactions);
+    const feesByProcId = new Map<number, typeof allFeeTxns>();
+    const feesByBookingDoc = new Map<string, typeof allFeeTxns>();
+    for (const ft of allFeeTxns) {
+      if (ft.procedureId) {
+        const list = feesByProcId.get(ft.procedureId) || [];
+        list.push(ft);
+        feesByProcId.set(ft.procedureId, list);
+      }
+      if (ft.bookingId && ft.doctorId) {
+        const key = `${ft.bookingId}__${ft.doctorId}`;
+        const list = feesByBookingDoc.get(key) || [];
+        list.push(ft);
+        feesByBookingDoc.set(key, list);
+      }
+    }
 
     // 1. Verifikasi dan buat snapshot fee dokter untuk setiap tindakan yang selesai
     for (const proc of completedProcs) {
@@ -2082,20 +2133,19 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
         preConditionNotes: preCond,
         notes: proc.procedureNotes || bk?.notes || '',
         fallbackPackageId: pkgId,
+        preloadedMethodRules,
+        preloadedDoctorFeeRules,
       });
 
       const standardFee = feeCalc.feeAmount;
 
-      // Periksa apakah sudah ada transaksi fee untuk procedure ini
-      const existingFees = await db.select().from(doctorFeeTransactions).where(
-        or(
-          eq(doctorFeeTransactions.procedureId, proc.id),
-          and(
-            eq(doctorFeeTransactions.bookingId, proc.bookingId),
-            eq(doctorFeeTransactions.doctorId, proc.doctorId)
-          )
-        )
-      );
+      // Periksa dari cache in-memory apakah sudah ada transaksi fee untuk procedure ini
+      const byProc = feesByProcId.get(proc.id) || [];
+      const byBkDoc = feesByBookingDoc.get(`${proc.bookingId}__${proc.doctorId}`) || [];
+      const existingFeeMap = new Map<number, typeof allFeeTxns[number]>();
+      for (const ef of byProc) existingFeeMap.set(ef.id, ef);
+      for (const ef of byBkDoc) existingFeeMap.set(ef.id, ef);
+      const existingFees = Array.from(existingFeeMap.values());
 
       const inv = invoiceMap.get(proc.bookingId);
       const isActiveBooking = !bk || (bk.status !== 'CANCELLED' && bk.status !== 'NO_SHOW');
@@ -2229,6 +2279,15 @@ async function syncDoctorFeesWithReports(targetDoctorId?: number | 'ALL') {
   }
 
   return { createdCount, updatedCount, syncedExpenseCount };
+  };
+
+  if (isFullSync) {
+    activeAllDoctorFeeSync = runSync().finally(() => {
+      activeAllDoctorFeeSync = null;
+    });
+    return activeAllDoctorFeeSync;
+  }
+  return runSync();
 }
 
 // Helper to extract size, brand, drugType, and notes from product description

@@ -123,20 +123,46 @@ export const createPool = () => {
       console.warn('[Database Pool] Idle client socket closed or reset by server:', err?.message || err);
     });
 
-    // Wrap query with bounded exponential backoff with jitter
-    // as per Cloud SQL guidelines for transient socket drops (EPIPE, ENOENT, Connection terminated)
-    const originalQuery = createdPool.query.bind(createdPool);
+    // Wrap pool.query so transient socket drops (ECONNRESET, EPIPE, etc.) immediately destroy
+    // the dead socket and retry on a brand-new connection instead of looping on a dead client.
+    const originalConnect = createdPool.connect.bind(createdPool);
+
+    const runWithClient = async (queryArgs: any[]) => {
+      const client = await (originalConnect as any)();
+      let broken = false;
+      try {
+        // Use unwrapped query if present so we never stack nested retries on the same socket
+        const execQuery = client._rawQuery ? client._rawQuery.bind(client) : client.query.bind(client);
+        return await execQuery(...queryArgs);
+      } catch (err: any) {
+        if (isTransientError(err)) {
+          broken = true;
+        }
+        throw err;
+      } finally {
+        if (typeof client.release === 'function') {
+          client.release(broken ? true : undefined);
+        }
+      }
+    };
+
     (createdPool as any).query = async function resilientQuery(...args: any[]) {
+      // Support legacy callback form if ever used by middleware
+      if (typeof args[args.length - 1] === 'function') {
+        const cb = args.pop();
+        (createdPool as any).query(...args).then((res: any) => cb(null, res)).catch((err: any) => cb(err));
+        return;
+      }
       let attempts = 0;
-      const maxAttempts = 8;
+      const maxAttempts = 6;
       while (attempts < maxAttempts) {
         try {
-          return await (originalQuery as any)(...args);
+          return await runWithClient(args);
         } catch (err: any) {
           attempts++;
           if (isTransientError(err) && attempts < maxAttempts) {
-            const delay = 350 * attempts + Math.floor(Math.random() * 200);
-            console.warn(`[Database Pool] Transient socket state detected (${err.code || err.message}). Retrying query in ${delay}ms (attempt ${attempts}/${maxAttempts})...`);
+            const delay = Math.min(2500, 250 * attempts + Math.floor(Math.random() * 180));
+            console.warn(`[Database Pool] Transient socket state detected (${err.code || err?.cause?.code || err.message}). Retrying on fresh client in ${delay}ms (attempt ${attempts}/${maxAttempts})...`);
             await new Promise((resolve) => setTimeout(resolve, delay));
             continue;
           }
@@ -145,34 +171,37 @@ export const createPool = () => {
       }
     };
 
-    // Wrap connect for transactions and direct clients (used by Drizzle ORM)
-    const originalConnect = createdPool.connect.bind(createdPool);
+    // Wrap connect for transactions and direct clients: retry obtaining a healthy connection,
+    // and ensure any client that hits a socket error is destroyed on release instead of recycled.
     (createdPool as any).connect = async function resilientConnect(...args: any[]) {
+      if (typeof args[0] === 'function') {
+        const cb = args[0];
+        (createdPool as any).connect().then((client: any) => {
+          cb(null, client, (destroyErr?: any) => client.release(destroyErr));
+        }).catch((err: any) => cb(err));
+        return;
+      }
       let attempts = 0;
-      const maxAttempts = 8;
+      const maxAttempts = 6;
       while (attempts < maxAttempts) {
         try {
           const client = await (originalConnect as any)(...args);
-          // Wrap client.query so queries executed directly by Drizzle on this client are resilient
           if (client && !client._resilientWrapped) {
             client._resilientWrapped = true;
-            const origClientQuery = client.query.bind(client);
+            client._brokenSocket = false;
+            client._rawQuery = client.query.bind(client);
+            const rawRelease = client.release.bind(client);
+            client.release = (destroy?: Error | boolean) => {
+              return rawRelease(destroy || client._brokenSocket ? true : undefined);
+            };
             client.query = async function (...qArgs: any[]) {
-              let qAttempts = 0;
-              const maxQAttempts = 5;
-              while (qAttempts < maxQAttempts) {
-                try {
-                  return await (origClientQuery as any)(...qArgs);
-                } catch (qErr: any) {
-                  qAttempts++;
-                  if (isTransientError(qErr) && qAttempts < maxQAttempts) {
-                    const delay = 300 * qAttempts + Math.floor(Math.random() * 150);
-                    console.warn(`[Database Client] Transient socket error (${qErr.code || qErr.message}). Retrying query in ${delay}ms...`);
-                    await new Promise((resolve) => setTimeout(resolve, delay));
-                    continue;
-                  }
-                  throw qErr;
+              try {
+                return await client._rawQuery(...qArgs);
+              } catch (qErr: any) {
+                if (isTransientError(qErr)) {
+                  client._brokenSocket = true;
                 }
+                throw qErr;
               }
             };
           }
@@ -180,8 +209,8 @@ export const createPool = () => {
         } catch (err: any) {
           attempts++;
           if (isTransientError(err) && attempts < maxAttempts) {
-            const delay = 350 * attempts + Math.floor(Math.random() * 200);
-            console.warn(`[Database Pool] Transient connect state (${err.code || err.message}). Retrying connect in ${delay}ms (attempt ${attempts}/${maxAttempts})...`);
+            const delay = Math.min(2500, 250 * attempts + Math.floor(Math.random() * 180));
+            console.warn(`[Database Pool] Transient connect state (${err.code || err?.cause?.code || err.message}). Retrying connect in ${delay}ms (attempt ${attempts}/${maxAttempts})...`);
             await new Promise((resolve) => setTimeout(resolve, delay));
             continue;
           }

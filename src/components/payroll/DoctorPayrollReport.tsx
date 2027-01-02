@@ -11,6 +11,7 @@ import { DoctorFeeTransaction } from '../../types';
 import { NanoMasterLogo, PrintDocumentIcon } from '../common/PrintIcons';
 import { printElementById, openElementInNewTab } from '../../utils/universalPrintHelper';
 import { downloadElementAsPdf } from '../../utils/pdfHelper';
+import { MonthPeriodPicker } from '../common/MonthPeriodPicker';
 
 interface DoctorPayrollReportProps {
   selectedPeriod: string;
@@ -25,6 +26,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
     doctorFees, 
     doctors, 
     circumcisionMethods,
+    doctorMethodFees,
     updateDoctorFee,
     updateDoctorFeeStatus, 
     payDoctorFeesBatch,
@@ -118,6 +120,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
     manualFees?: DoctorFeeTransaction[];
   } | null>(null);
   const [isSlipModalOpen, setIsSlipModalOpen] = useState<boolean>(false);
+  const [showZeroSlipCategories, setShowZeroSlipCategories] = useState<boolean>(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
 
   const formatRupiah = (val: number) => {
@@ -142,39 +145,69 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
     return code.includes('VIP') || name.includes('VIP') || pkg.includes('VIP');
   };
 
+  // Helper to normalize method name for clear slip labels
+  const normalizeMethodLabel = (rawMethodName?: string | null, fallbackPkgName?: string | null) => {
+    const rawSource = (rawMethodName || fallbackPkgName || 'Tindakan Khitan').trim();
+    const lowerSource = `${rawMethodName || ''} ${fallbackPkgName || ''}`.toLowerCase();
+    if (lowerSource.includes('bipolar') || lowerSource.includes('glans') || lowerSource.includes('pensealer')) {
+      return 'Bipolar (Glanspro)';
+    }
+    if (lowerSource.includes('nano') || lowerSource.includes('klemp') || lowerSource.includes('klem')) {
+      return 'Nano Klemp';
+    }
+    if (lowerSource.includes('super ring') || lowerSource.includes('ring')) {
+      return rawSource.replace(/^metode\s+(tindakan\s+)?/i, '').trim() || 'Ring';
+    }
+    return rawSource.replace(/^metode\s+(tindakan\s+)?/i, '').trim() || 'Tindakan Khitan';
+  };
+
+  // Helper to normalize clinical patient condition label
+  const normalizeConditionLabel = (rawCondition?: string | null, lowerContext = '') => {
+    const rawCond = (rawCondition || '').toUpperCase().trim();
+    if (rawCond === 'GEMUK') return 'Gemuk';
+    if (rawCond === 'ABK') return 'ABK';
+    if (rawCond === 'REMAJA') return 'Remaja';
+    if (rawCond === 'DEWASA') return lowerContext.includes('remaja') ? 'Remaja' : 'Dewasa';
+    if (rawCond === 'STANDAR' || rawCond === 'NORMAL') return 'Normal';
+    if (lowerContext.includes('gemuk') || lowerContext.includes('obesitas')) return 'Gemuk';
+    if (lowerContext.includes('abk')) return 'ABK';
+    if (lowerContext.includes('remaja')) return 'Remaja';
+    if (lowerContext.includes('dewasa')) return 'Dewasa';
+    return 'Normal';
+  };
+
+  const CONDITION_SORT_ORDER: Record<string, number> = {
+    Normal: 0,
+    Gemuk: 1,
+    Remaja: 2,
+    Dewasa: 3,
+    ABK: 4,
+  };
+
+  const getConditionBadgeClasses = (conditionLabel: string) => {
+    if (conditionLabel === 'Gemuk') return 'bg-amber-50 text-amber-800 border-amber-200';
+    if (conditionLabel === 'ABK') return 'bg-purple-50 text-purple-800 border-purple-200';
+    if (conditionLabel === 'Dewasa') return 'bg-rose-50 text-rose-800 border-rose-200';
+    if (conditionLabel === 'Remaja') return 'bg-indigo-50 text-indigo-800 border-indigo-200';
+    return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+  };
+
+  const formatCategoryRowTitle = (item: { methodLabel: string; conditionLabel: string; isVip: boolean }) => {
+    return `Pasien ${item.isVip ? 'VIP' : 'Reguler'} ${item.methodLabel} — ${item.conditionLabel}`;
+  };
+
   // Helper to extract clean method and patient condition label for detailed slip rows
   const getProcedureMethodAndCondition = (f: DoctorFeeTransaction) => {
-    const rawSource = (f.methodName || f.packageName || 'Tindakan Khitan').trim();
     const lowerSource = `${f.methodName || ''} ${f.packageName || ''}`.toLowerCase();
-    const rawCond = (f.patientCondition || '').toUpperCase().trim();
-
-    let methodLabel = rawSource.replace(/^metode\s+(tindakan\s+)?/i, '').trim() || 'Tindakan Khitan';
-    if (lowerSource.includes('bipolar') || lowerSource.includes('glans') || lowerSource.includes('pensealer')) {
-      methodLabel = 'Glanspro Bipolar Pensealer';
-    } else if (lowerSource.includes('nano') && (lowerSource.includes('klem') || lowerSource.includes('klemp'))) {
-      methodLabel = 'Nano Klemp';
-    } else if (lowerSource.includes('laser') || lowerSource.includes('cauter')) {
-      methodLabel = 'Laser CO2 / Cauter Presisi';
+    // Recover structured condition from auto-generated bracket note only if patientCondition is empty
+    let effectiveCond = f.patientCondition || '';
+    if (!effectiveCond && f.notes) {
+      const match = f.notes.match(/\[[^\]]*-\s*(STANDAR|NORMAL|GEMUK|ABK|DEWASA|REMAJA)\s+(VIP|REGULER)\]/i);
+      if (match) effectiveCond = match[1];
     }
 
-    let conditionLabel = 'Standar';
-    if (rawCond === 'GEMUK') {
-      conditionLabel = 'Gemuk';
-    } else if (rawCond === 'ABK') {
-      conditionLabel = 'ABK';
-    } else if (rawCond === 'REMAJA') {
-      conditionLabel = 'Remaja';
-    } else if (rawCond === 'DEWASA') {
-      conditionLabel = lowerSource.includes('remaja') ? 'Remaja' : 'Dewasa';
-    } else if (lowerSource.includes('gemuk') || lowerSource.includes('obesitas')) {
-      conditionLabel = 'Gemuk';
-    } else if (lowerSource.includes('abk')) {
-      conditionLabel = 'ABK';
-    } else if (lowerSource.includes('remaja')) {
-      conditionLabel = 'Remaja';
-    } else if (lowerSource.includes('dewasa')) {
-      conditionLabel = 'Dewasa';
-    }
+    const methodLabel = normalizeMethodLabel(f.methodName, f.packageName);
+    const conditionLabel = normalizeConditionLabel(effectiveCond, lowerSource);
 
     return { methodLabel, conditionLabel };
   };
@@ -322,14 +355,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
         packageBreakdown[pkgName].total += f.feeAmount;
       });
 
-      // Rincian detail per Metode + Kondisi + Kategori (VIP/Reguler) + Tarif Aktual
-      const conditionOrder: Record<string, number> = {
-        Standar: 0,
-        Gemuk: 1,
-        Remaja: 2,
-        Dewasa: 3,
-        ABK: 4,
-      };
+      // Rincian detail per Metode + Kondisi (Normal/Gemuk/Remaja/Dewasa/ABK) + Kategori (VIP/Reguler) + Tarif Aktual
       const detailedMap = new Map<string, {
         key: string;
         methodLabel: string;
@@ -363,9 +389,9 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
       const detailedItems = Array.from(detailedMap.values()).sort((a, b) => {
         const mCmp = a.methodLabel.localeCompare(b.methodLabel, 'id');
         if (mCmp !== 0) return mCmp;
-        const cDiff = (conditionOrder[a.conditionLabel] ?? 99) - (conditionOrder[b.conditionLabel] ?? 99);
-        if (cDiff !== 0) return cDiff;
         if (a.isVip !== b.isVip) return a.isVip ? -1 : 1;
+        const cDiff = (CONDITION_SORT_ORDER[a.conditionLabel] ?? 99) - (CONDITION_SORT_ORDER[b.conditionLabel] ?? 99);
+        if (cDiff !== 0) return cDiff;
         return a.rate - b.rate;
       });
 
@@ -684,17 +710,12 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
         {/* Dedicated Filter Toolbar Row */}
         <div className="pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Period Picker */}
-            <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
-              <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
-              <span className="text-[11px] font-bold text-slate-500">Periode:</span>
-              <input
-                type="month"
-                value={selectedPeriod}
-                onChange={(e) => onPeriodChange(e.target.value)}
-                className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer"
-              />
-            </div>
+            {/* Period Picker (Cross-browser) */}
+            <MonthPeriodPicker
+              label="Periode:"
+              value={selectedPeriod}
+              onChange={onPeriodChange}
+            />
 
             {/* Filter Doctor */}
             <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
@@ -1013,7 +1034,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                       <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/70 overflow-hidden">
                         <div className="px-3.5 py-2 border-b border-slate-200/70 flex items-center justify-between">
                           <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
-                            Rincian per Metode, Kondisi &amp; Kategori
+                            Rincian per Metode, Kondisi &amp; Kategori Pasien
                           </span>
                           <span className="text-[10px] font-semibold text-slate-400">
                             {summary.detailedItems.length} kategori tindakan
@@ -1025,19 +1046,19 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                               key={item.key}
                               className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                             >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="font-bold text-slate-800 truncate">{item.methodLabel}</span>
-                                {item.conditionLabel !== 'Standar' && (
-                                  <span className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded uppercase">
-                                    {item.conditionLabel}
-                                  </span>
-                                )}
+                              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                <span className="font-bold text-slate-800">
+                                  {formatCategoryRowTitle(item)}
+                                </span>
+                                <span className={`px-1.5 py-0.5 text-[10px] font-bold border rounded uppercase ${getConditionBadgeClasses(item.conditionLabel)}`}>
+                                  {item.conditionLabel}
+                                </span>
                                 <span className={`px-1.5 py-0.5 text-[10px] font-black rounded border uppercase ${
                                   item.isVip
                                     ? 'bg-amber-50 text-amber-800 border-amber-200'
                                     : 'bg-sky-50 text-sky-800 border-sky-200'
                                 }`}>
-                                  {item.isVip ? 'VIP' : 'REG'}
+                                  {item.isVip ? 'VIP' : 'REGULER'}
                                 </span>
                               </div>
                               <div className="flex items-center gap-3 font-mono tabular-nums whitespace-nowrap">
@@ -1167,19 +1188,25 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                                     <span className="text-xs font-bold text-purple-800">
                                       Fee Tambahan
                                     </span>
-                                  ) : isVip ? (
-                                    <span className="text-xs font-black text-amber-800">
-                                      VIP
-                                    </span>
-                                  ) : (
-                                    <span className="text-xs font-bold text-sky-800">
-                                      Reguler
-                                    </span>
-                                  )}
+                                  ) : (() => {
+                                    const { conditionLabel } = getProcedureMethodAndCondition(fee);
+                                    return (
+                                      <div className="flex items-center gap-1.5">
+                                        <span className={`px-1.5 py-0.5 text-[10px] font-black rounded border uppercase ${
+                                          isVip ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-sky-50 text-sky-800 border-sky-200'
+                                        }`}>
+                                          {isVip ? 'VIP' : 'Reguler'}
+                                        </span>
+                                        <span className={`px-1.5 py-0.5 text-[10px] font-bold rounded border uppercase ${getConditionBadgeClasses(conditionLabel)}`}>
+                                          {conditionLabel}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-3 px-4">
                                   <div className="font-medium text-slate-700">
-                                    {isManual ? (fee.notes || 'Input manual') : (fee.methodName || fee.packageName)}
+                                    {isManual ? (fee.notes || 'Input manual') : getProcedureMethodAndCondition(fee).methodLabel}
                                   </div>
                                   {!isManual && fee.notes && (
                                     <div className="text-[11px] text-slate-400 mt-0.5 line-clamp-1" title={fee.notes}>
@@ -1394,7 +1421,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                 </div>
                 <div>
                   <h3 className="font-black text-slate-900 text-base">Slip Honorarium Dokter Khitan</h3>
-                  <p className="text-xs text-slate-500">Ringkasan resmi honorarium berdasarkan jumlah pasien (VIP &amp; Reguler)</p>
+                  <p className="text-xs text-slate-500">Penjabaran per metode, kondisi pasien (Normal, Gemuk, Remaja, Dewasa, ABK), &amp; kategori VIP / Reguler</p>
                 </div>
               </div>
 
@@ -1508,9 +1535,20 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                   <span className="font-black uppercase tracking-wider text-slate-700">
                     Rincian Honorarium Berdasarkan Metode &amp; Kategori Pasien
                   </span>
-                  <span className="text-[11px] font-bold text-slate-500 font-mono">
-                    Total: {slipDoctor.regulerCount + slipDoctor.vipCount} Pasien{(slipDoctor.manualCount || 0) > 0 ? ` + ${slipDoctor.manualCount} Bonus` : ''}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <label className="no-print inline-flex items-center gap-1.5 text-[10px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={showZeroSlipCategories}
+                        onChange={(e) => setShowZeroSlipCategories(e.target.checked)}
+                        className="rounded border-slate-300 text-sky-700 focus:ring-sky-500"
+                      />
+                      <span>Tampilkan kategori 0 pasien</span>
+                    </label>
+                    <span className="text-[11px] font-bold text-slate-500 font-mono">
+                      Total: {slipDoctor.regulerCount + slipDoctor.vipCount} Pasien{(slipDoctor.manualCount || 0) > 0 ? ` + ${slipDoctor.manualCount} Bonus` : ''}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 overflow-hidden">
@@ -1518,7 +1556,7 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                     <thead className="bg-slate-100 text-slate-800 font-bold uppercase text-[10px] border-b border-slate-200">
                       <tr>
                         <th className="py-2.5 px-3.5 w-10 text-center">No</th>
-                        <th className="py-2.5 px-3.5">Rincian Tindakan &amp; Kategori</th>
+                        <th className="py-2.5 px-3.5">Kategori Pasien (Metode &amp; Kondisi)</th>
                         <th className="py-2.5 px-3.5 text-center">Jumlah Pasien</th>
                         <th className="py-2.5 px-3.5 text-right">Tarif Fee / Pasien</th>
                         <th className="py-2.5 px-3.5 text-right">Subtotal Honorarium</th>
@@ -1527,52 +1565,147 @@ export const DoctorPayrollReport: React.FC<DoctorPayrollReportProps> = ({
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {(() => {
                         let rowNo = 0;
-                        const items = slipDoctor.detailedItems || [];
+                        const actualItems = slipDoctor.detailedItems || [];
+                        const mergedItems = [...actualItems];
+
+                        if (showZeroSlipCategories) {
+                          const existingKeys = new Set(
+                            actualItems.map(i => `${i.methodLabel}__${i.conditionLabel}__${i.isVip ? 'VIP' : 'REGULER'}`)
+                          );
+                          const activeRules = doctorMethodFees.filter(r => r.isActive !== false);
+                          const doctorIdNum = Number(slipDoctor.doctor.id);
+                          const resolvedMap = new Map<string, {
+                            methodLabel: string;
+                            conditionLabel: string;
+                            isVip: boolean;
+                            rate: number;
+                            isDoctorSpecific: boolean;
+                          }>();
+
+                          activeRules.forEach(r => {
+                            const isGlobal = r.doctorId === null || r.doctorId === 0 || r.doctorId === undefined;
+                            const isThisDoc = r.doctorId === doctorIdNum;
+                            if (!isGlobal && !isThisDoc) return;
+                            const methodLabel = normalizeMethodLabel(r.methodName);
+                            const conditionLabel = normalizeConditionLabel(r.patientCondition, (r.methodName || '').toLowerCase());
+                            (['VIP', 'REGULER'] as const).forEach(tier => {
+                              const isVip = tier === 'VIP';
+                              const mapKey = `${methodLabel}__${conditionLabel}__${tier}`;
+                              if (existingKeys.has(mapKey)) return;
+                              const prev = resolvedMap.get(mapKey);
+                              const rate = Number(isVip ? r.vipFee : r.regulerFee) || 0;
+                              if (!prev || (isThisDoc && !prev.isDoctorSpecific)) {
+                                resolvedMap.set(mapKey, {
+                                  methodLabel,
+                                  conditionLabel,
+                                  isVip,
+                                  rate,
+                                  isDoctorSpecific: isThisDoc,
+                                });
+                              }
+                            });
+                          });
+
+                          resolvedMap.forEach((v, k) => {
+                            mergedItems.push({
+                              key: `zero__${k}`,
+                              methodLabel: v.methodLabel,
+                              conditionLabel: v.conditionLabel,
+                              isVip: v.isVip,
+                              count: 0,
+                              rate: v.rate,
+                              total: 0,
+                            });
+                          });
+                        }
+
+                        // Group by methodLabel so Bipolar / Nano Klemp / etc. are clearly separated
+                        const methodGroups = new Map<string, typeof mergedItems>();
+                        mergedItems.forEach(item => {
+                          const list = methodGroups.get(item.methodLabel) || [];
+                          list.push(item);
+                          methodGroups.set(item.methodLabel, list);
+                        });
+
+                        const sortedGroups = Array.from(methodGroups.entries())
+                          .sort(([a], [b]) => a.localeCompare(b, 'id'))
+                          .map(([methodLabel, list]) => ({
+                            methodLabel,
+                            items: [...list].sort((a, b) => {
+                              if (a.isVip !== b.isVip) return a.isVip ? -1 : 1;
+                              const cDiff = (CONDITION_SORT_ORDER[a.conditionLabel] ?? 99) - (CONDITION_SORT_ORDER[b.conditionLabel] ?? 99);
+                              if (cDiff !== 0) return cDiff;
+                              return a.rate - b.rate;
+                            }),
+                            groupCount: list.reduce((sum, i) => sum + i.count, 0),
+                            groupTotal: list.reduce((sum, i) => sum + i.total, 0),
+                          }));
 
                         return (
                           <>
-                            {items.length > 0 ? (
-                              items.map(item => {
-                                rowNo += 1;
-                                return (
-                                  <tr key={item.key}>
-                                    <td className="py-2.5 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
-                                    <td className="py-2.5 px-3.5">
-                                      <div className={`font-bold flex items-center gap-1.5 flex-wrap ${item.isVip ? 'text-amber-950' : 'text-slate-900'}`}>
-                                        <span>
-                                          {item.isVip ? '👑 ' : ''}{item.methodLabel}
-                                          {item.conditionLabel !== 'Standar' ? ` • ${item.conditionLabel}` : ''}
-                                        </span>
-                                        <span className={`text-[9px] px-1.5 py-0.5 rounded font-black border uppercase ${
-                                          item.isVip
-                                            ? 'bg-amber-100 text-amber-900 border-amber-200'
-                                            : 'bg-sky-50 text-sky-800 border-sky-200'
-                                        }`}>
-                                          {item.isVip ? 'VIP' : 'REGULER'}
-                                        </span>
-                                      </div>
-                                      <div className="text-[10px] text-slate-500 mt-0.5">
-                                        {item.count} pasien × {formatRupiah(item.rate)} = {formatRupiah(item.total)}
-                                      </div>
+                            {sortedGroups.length > 0 ? (
+                              sortedGroups.map(group => (
+                                <React.Fragment key={group.methodLabel}>
+                                  <tr className="bg-slate-50/90 border-t border-slate-200">
+                                    <td colSpan={2} className="py-2 px-3.5 text-[10px] font-black uppercase tracking-wider text-slate-700">
+                                      Metode: {group.methodLabel}
                                     </td>
-                                    <td className="py-2.5 px-3.5 text-center">
-                                      <span className={`inline-block px-2.5 py-1 border rounded-md font-bold font-mono text-xs ${
-                                        item.isVip
-                                          ? 'bg-amber-50 text-amber-900 border-amber-200'
-                                          : 'bg-sky-50 text-sky-800 border-sky-200'
-                                      }`}>
-                                        {item.count} Pasien
-                                      </span>
+                                    <td className="py-2 px-3.5 text-center text-[10px] font-bold text-slate-600 font-mono">
+                                      {group.groupCount} Pasien
                                     </td>
-                                    <td className="py-2.5 px-3.5 text-right font-mono font-medium text-slate-700">
-                                      {formatRupiah(item.rate)}
+                                    <td className="py-2 px-3.5 text-right text-[10px] font-bold text-slate-400 uppercase">
+                                      Subtotal
                                     </td>
-                                    <td className={`py-2.5 px-3.5 text-right font-mono font-bold ${item.isVip ? 'text-amber-950' : 'text-slate-900'}`}>
-                                      {formatRupiah(item.total)}
+                                    <td className="py-2 px-3.5 text-right text-[11px] font-black text-slate-800 font-mono">
+                                      {formatRupiah(group.groupTotal)}
                                     </td>
                                   </tr>
-                                );
-                              })
+                                  {group.items.map(item => {
+                                    rowNo += 1;
+                                    const isZero = item.count === 0;
+                                    return (
+                                      <tr key={item.key} className={isZero ? 'opacity-60' : ''}>
+                                        <td className="py-2.5 px-3.5 text-center text-slate-400 font-bold">{rowNo}</td>
+                                        <td className="py-2.5 px-3.5">
+                                          <div className={`font-bold flex items-center gap-1.5 flex-wrap ${item.isVip ? 'text-amber-950' : 'text-slate-900'}`}>
+                                            <span>
+                                              {item.isVip ? '👑 ' : ''}{formatCategoryRowTitle(item)}
+                                            </span>
+                                            <span className={`text-[9px] px-1.5 py-0.5 rounded font-black border uppercase ${getConditionBadgeClasses(item.conditionLabel)}`}>
+                                              {item.conditionLabel}
+                                            </span>
+                                            <span className={`text-[9px] px-1.5 py-0.5 rounded font-black border uppercase ${
+                                              item.isVip
+                                                ? 'bg-amber-100 text-amber-900 border-amber-200'
+                                                : 'bg-sky-50 text-sky-800 border-sky-200'
+                                            }`}>
+                                              {item.isVip ? 'VIP' : 'REGULER'}
+                                            </span>
+                                          </div>
+                                          <div className="text-[10px] text-slate-500 mt-0.5">
+                                            {item.count} pasien × {formatRupiah(item.rate)} = {formatRupiah(item.total)}
+                                          </div>
+                                        </td>
+                                        <td className="py-2.5 px-3.5 text-center">
+                                          <span className={`inline-block px-2.5 py-1 border rounded-md font-bold font-mono text-xs ${
+                                            item.isVip
+                                              ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                              : 'bg-sky-50 text-sky-800 border-sky-200'
+                                          }`}>
+                                            {item.count} Pasien
+                                          </span>
+                                        </td>
+                                        <td className="py-2.5 px-3.5 text-right font-mono font-medium text-slate-700">
+                                          {formatRupiah(item.rate)}
+                                        </td>
+                                        <td className={`py-2.5 px-3.5 text-right font-mono font-bold ${item.isVip ? 'text-amber-950' : 'text-slate-900'}`}>
+                                          {formatRupiah(item.total)}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </React.Fragment>
+                              ))
                             ) : (
                               <tr>
                                 <td colSpan={5} className="py-4 px-3.5 text-center text-slate-400">
